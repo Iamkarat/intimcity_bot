@@ -328,11 +328,59 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(msg.answer.call_args.args[0], bot_module.WELCOME_TEXT)
 
             # Now create non-empty welcome.jpg
+            bot_module._WELCOME_PHOTO_CACHE.clear()
             missing_img.write_bytes(b"\xff\xd8\xff\xe0TESTJPEG")
             msg.answer.reset_mock()
+            msg.answer_photo = AsyncMock(
+                return_value=SimpleNamespace(photo=[SimpleNamespace(file_id="cached_photo_123")])
+            )
             await bot_module._send_welcome(msg, _make_settings(missing_img))
             msg.answer_photo.assert_awaited_once()
             self.assertEqual(msg.answer_photo.call_args.kwargs["caption"], bot_module.WELCOME_TEXT)
+
+            # Second call should reuse Telegram file_id without re-uploading FSInputFile
+            msg.answer_photo.reset_mock()
+            await bot_module._send_welcome(msg, _make_settings(missing_img))
+            self.assertEqual(msg.answer_photo.call_args.kwargs["photo"], "cached_photo_123")
+
+    async def test_fast_check_awaits_background_record_resolution(self) -> None:
+        import asyncio
+
+        report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id=None,
+        )
+        ctx = bot_module.ActiveCheckContext(
+            user_id=111111, chat_id=100, result_message_id=780, report=report
+        )
+
+        async def _slow_resolve() -> None:
+            await asyncio.sleep(0.02)
+            ctx.report = CheckReport(
+                check_type=report.check_type,
+                query=report.query,
+                stats=report.stats,
+                reviews=report.reviews,
+                record_id="99901",
+                searchn_url="/blacklist/searchn?tel=79991112233&nph=ok",
+            )
+
+        ctx.resolve_task = asyncio.create_task(_slow_resolve())
+        token = self.active_checks.put(ctx)
+
+        cb = MagicMock()
+        cb.data = f"st:nebil:{token}"
+        cb.from_user = SimpleNamespace(id=111111)
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.answer = AsyncMock()
+
+        await bot_module.cb_select_status(cb, self.state, self.active_checks)
+        self.assertEqual(ctx.report.record_id, "99901")
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
     async def test_status_flow_nebil_with_comment_and_save(self) -> None:
         initial_report = CheckReport(

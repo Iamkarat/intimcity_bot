@@ -336,13 +336,20 @@ class IntimCityService:
             pass
 
     async def _dismiss_modals(self, page: Page) -> None:
-        for selector in MODAL_DISMISS_SELECTORS:
-            locator = page.locator(selector).first
-            try:
-                if await locator.is_visible(timeout=200):
-                    await locator.click(timeout=1000)
-            except PlaywrightError:
-                continue
+        try:
+            await page.evaluate(
+                """(selectors) => {
+                    for (const sel of selectors) {
+                        const el = document.querySelector(sel);
+                        if (el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)) {
+                            el.click();
+                        }
+                    }
+                }""",
+                list(MODAL_DISMISS_SELECTORS),
+            )
+        except PlaywrightError:
+            pass
 
     async def _has_manual_challenge(self, page: Page) -> bool:
         url_lower = page.url.lower()
@@ -351,24 +358,40 @@ class IntimCityService:
             for marker in ("captcha", "challenge", "auth.intimcity.cards")
         ):
             return True
-        for selector in MANUAL_CHALLENGE_SELECTORS:
-            try:
-                if await page.locator(selector).first.is_visible(timeout=200):
-                    return True
-            except PlaywrightError:
-                continue
-        return False
+        try:
+            return bool(
+                await page.evaluate(
+                    """(selectors) => {
+                        for (const sel of selectors) {
+                            const el = document.querySelector(sel);
+                            if (el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }""",
+                    list(MANUAL_CHALLENGE_SELECTORS),
+                )
+            )
+        except PlaywrightError:
+            return False
 
     async def _is_login_required(self, page: Page) -> bool:
         url_lower = page.url.lower()
         if "auth.intim-city.lol" in url_lower or "auth=none" in url_lower:
             return True
         try:
-            if await page.locator(ADMIN_LOGIN_USER).first.is_visible(timeout=400):
-                return True
+            return bool(
+                await page.evaluate(
+                    """(sel) => {
+                        const el = document.querySelector(sel);
+                        return !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                    }""",
+                    ADMIN_LOGIN_USER,
+                )
+            )
         except PlaywrightError:
-            pass
-        return False
+            return False
 
     async def _wait_for_meta_refresh(self, page: Page) -> None:
         """Follow server meta-refresh redirects (e.g. auth.intim-city.lol -> ?auth=none)."""
@@ -720,8 +743,53 @@ class IntimCityService:
             }"""
         )
 
+    async def _is_probiv_page_ready_locked(self, page: Page, field: FieldSelectors) -> bool:
+        """Check if the existing tab is already on an authenticated /blacklist/probiv with the form visible."""
+        target_path = urlparse(self._settings.intimcity_url).path.rstrip("/")
+        cur_url = page.url or ""
+        if urlparse(cur_url).path.rstrip("/") != target_path or "auth=none" in cur_url.lower():
+            return False
+        if await self._is_login_required(page) or await self._has_manual_challenge(page):
+            return False
+        try:
+            return bool(
+                await page.evaluate(
+                    """([inputSel, submitSel]) => {
+                        const inp = document.querySelector(inputSel);
+                        const btn = document.querySelector(submitSel);
+                        const vis = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                        return vis(inp) && vis(btn);
+                    }""",
+                    [field.input_selector, field.submit_selector],
+                )
+            )
+        except PlaywrightError:
+            return False
+
     async def check(self, check_type: CheckType, query_value: str) -> CheckReport:
-        """Execute a single check through the authenticated IntimCity interface."""
+        """Execute a check and immediately resolve the unmarked record_id."""
+        report, before_ids = await self.check_fast(check_type, query_value)
+        record_id, record_ambiguous, searchn_url = await self.resolve_record_id(
+            check_type=check_type,
+            query_value=query_value,
+            before_ids=before_ids,
+        )
+        return CheckReport(
+            check_type=report.check_type,
+            query=report.query,
+            stats=report.stats,
+            reviews=report.reviews,
+            record_id=record_id,
+            record_ambiguous=record_ambiguous,
+            searchn_url=searchn_url,
+        )
+
+    async def check_fast(
+        self,
+        check_type: CheckType,
+        query_value: str,
+    ) -> tuple[CheckReport, set[str]]:
+        """Execute a check with minimal latency, returning (report, before_ids) immediately."""
         field = CONFIRMED_CHECK_SELECTORS[check_type]
 
         async with self._lock:
@@ -731,6 +799,7 @@ class IntimCityService:
                         check_type=check_type,
                         field=field,
                         query_value=query_value,
+                        force_reload=(attempt > 0),
                     )
                 except IntimCityAuthError:
                     if attempt == 1:
@@ -752,23 +821,74 @@ class IntimCityService:
 
         raise IntimCityError("Не удалось завершить проверку на сайте IntimCity.")
 
+    async def resolve_record_id(
+        self,
+        check_type: CheckType,
+        query_value: str,
+        before_ids: set[str],
+    ) -> tuple[str | None, bool, str | None]:
+        """Resolve the newly created unmarked row ID on /blacklist/probiv after a check."""
+        async with self._lock:
+            try:
+                page = await self._ensure_browser_locked()
+                target_path = urlparse(self._settings.intimcity_url).path.rstrip("/")
+                on_probiv = (
+                    urlparse(page.url or "").path.rstrip("/") == target_path
+                    and "auth=none" not in (page.url or "").lower()
+                )
+
+                # Wait briefly for IntimCity's native 1s post-submit reload before falling back to goto
+                need_goto = not on_probiv
+                if on_probiv:
+                    try:
+                        await page.wait_for_function(
+                            "() => !window.__probivReloadMarker && !!document.getElementById('probivTable')",
+                            timeout=4500,
+                        )
+                    except PlaywrightTimeoutError:
+                        need_goto = True
+                    except PlaywrightError:
+                        # Navigation context destroyed means native reload happened; wait for DOM
+                        await page.wait_for_load_state("domcontentloaded")
+                        await self._wait_for_meta_refresh(page)
+
+                if need_goto:
+                    await self._open_target_page_locked(page)
+
+                if await self._is_login_required(page):
+                    await self._perform_login_locked(page)
+
+                after_rows = await self._read_probiv_table_rows_locked(page)
+                return select_unambiguous_record(
+                    check_type=check_type,
+                    query_value=query_value,
+                    before_ids=before_ids,
+                    after_rows=after_rows,
+                )
+            except PlaywrightError:
+                logger.warning("Could not refresh #probivTable to identify record_id.")
+                return None, True, None
+
     async def _run_check_once_locked(
         self,
         check_type: CheckType,
         field: FieldSelectors,
         query_value: str,
-    ) -> CheckReport:
+        force_reload: bool = False,
+    ) -> tuple[CheckReport, set[str]]:
         page = await self._ensure_browser_locked()
-        await self._open_target_page_locked(page)
 
-        if await self._has_manual_challenge(page):
-            raise ManualVerificationRequiredError(
-                "Сайт запросил CAPTCHA или дополнительное подтверждение. "
-                "Требуется ручное прохождение."
-            )
-
-        if await self._is_login_required(page):
-            await self._perform_login_locked(page)
+        if force_reload or not await self._is_probiv_page_ready_locked(page, field):
+            await self._open_target_page_locked(page)
+            if await self._has_manual_challenge(page):
+                raise ManualVerificationRequiredError(
+                    "Сайт запросил CAPTCHA или дополнительное подтверждение. "
+                    "Требуется ручное прохождение."
+                )
+            if await self._is_login_required(page):
+                await self._perform_login_locked(page)
+        else:
+            await self._dismiss_modals(page)
 
         before_rows = await self._read_probiv_table_rows_locked(page)
         before_ids = {r["id"] for r in before_rows}
@@ -777,8 +897,13 @@ class IntimCityService:
         submit_loc = page.locator(field.submit_selector).first
 
         await input_loc.wait_for(state="visible")
-        await input_loc.fill("")
         await input_loc.fill(query_value)
+
+        # Mark current document so resolve_record_id can detect when the site's 1s reload finishes
+        try:
+            await page.evaluate("() => { window.__probivReloadMarker = Date.now(); }")
+        except PlaywrightError:
+            pass
 
         dialog_messages: list[str] = []
 
@@ -836,34 +961,16 @@ class IntimCityService:
             except Exception:
                 pass
 
-        # Refresh /blacklist/probiv once to unambiguously locate the newly created unmarked row
-        record_id: str | None = None
-        record_ambiguous = False
-        searchn_url: str | None = None
-        try:
-            await self._open_target_page_locked(page)
-            if not await self._is_login_required(page):
-                after_rows = await self._read_probiv_table_rows_locked(page)
-                record_id, record_ambiguous, searchn_url = select_unambiguous_record(
-                    check_type=check_type,
-                    query_value=query_value,
-                    before_ids=before_ids,
-                    after_rows=after_rows,
-                )
-        except PlaywrightError:
-            logger.warning("Could not refresh #probivTable to identify record_id.")
-            record_id = None
-            record_ambiguous = True
-
-        return CheckReport(
+        report = CheckReport(
             check_type=check_type.value,
             query=query_value,
             stats=stats,
             reviews=reviews,
-            record_id=record_id,
-            record_ambiguous=record_ambiguous,
-            searchn_url=searchn_url,
+            record_id=None,
+            record_ambiguous=False,
+            searchn_url=None,
         )
+        return report, before_ids
 
     async def apply_status_and_comment(
         self,

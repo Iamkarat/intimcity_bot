@@ -59,6 +59,9 @@ WELCOME_TEXT = (
 
 MAX_ACTIVE_CONTEXTS = 50
 
+# In-memory cache for Telegram welcome photo file_id keyed by (path, mtime_ns, size)
+_WELCOME_PHOTO_CACHE: dict[tuple[str, int, int], str] = {}
+
 router = Router()
 
 
@@ -71,6 +74,7 @@ class ActiveCheckContext:
     is_multipart: bool = False
     saved: bool = False
     saving: bool = False
+    resolve_task: asyncio.Task[None] | None = None
 
 
 class ActiveCheckStore:
@@ -172,17 +176,60 @@ def format_status_preview(status: RecordStatus, comment: str) -> str:
 
 async def _send_welcome(target: Message, settings: Settings) -> None:
     image_path = settings.welcome_image_path
-    if image_path.is_file() and image_path.stat().st_size > 0:
-        try:
-            await target.answer_photo(
-                photo=FSInputFile(image_path),
-                caption=WELCOME_TEXT,
-                reply_markup=main_menu_keyboard(),
-            )
-            return
-        except (OSError, TelegramBadRequest):
-            logger.warning("Welcome image could not be sent; falling back to text.")
+    if image_path.is_file():
+        stat = image_path.stat()
+        if stat.st_size > 0:
+            cache_key = (str(image_path), stat.st_mtime_ns, stat.st_size)
+            cached_file_id = _WELCOME_PHOTO_CACHE.get(cache_key)
+            if cached_file_id:
+                try:
+                    await target.answer_photo(
+                        photo=cached_file_id,
+                        caption=WELCOME_TEXT,
+                        reply_markup=main_menu_keyboard(),
+                    )
+                    return
+                except TelegramBadRequest:
+                    _WELCOME_PHOTO_CACHE.pop(cache_key, None)
+
+            try:
+                sent = await target.answer_photo(
+                    photo=FSInputFile(image_path),
+                    caption=WELCOME_TEXT,
+                    reply_markup=main_menu_keyboard(),
+                )
+                if sent and getattr(sent, "photo", None):
+                    _WELCOME_PHOTO_CACHE[cache_key] = sent.photo[-1].file_id
+                return
+            except (OSError, TelegramBadRequest):
+                logger.warning("Welcome image could not be sent; falling back to text.")
     await target.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
+
+
+async def _resolve_record_background(
+    intimcity: IntimCityService,
+    ctx: ActiveCheckContext,
+    check_type: CheckType,
+    query: str,
+    before_ids: set[str],
+) -> None:
+    try:
+        record_id, record_ambiguous, searchn_url = await intimcity.resolve_record_id(
+            check_type=check_type,
+            query_value=query,
+            before_ids=before_ids,
+        )
+        ctx.report = CheckReport(
+            check_type=ctx.report.check_type,
+            query=ctx.report.query,
+            stats=ctx.report.stats,
+            reviews=ctx.report.reviews,
+            record_id=record_id,
+            record_ambiguous=record_ambiguous,
+            searchn_url=searchn_url,
+        )
+    except Exception:
+        logger.warning("Background record_id resolution failed.")
 
 
 async def _execute_check(
@@ -197,7 +244,7 @@ async def _execute_check(
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
     try:
-        report = await intimcity.check(check_type, query)
+        report, before_ids = await intimcity.check_fast(check_type, query)
         formatted = format_check_report(report)
     except (
         ManualVerificationRequiredError,
@@ -244,6 +291,11 @@ async def _execute_check(
                 reply_markup=markup if is_last else None,
             )
         ctx.result_message_id = last_msg.message_id
+
+    # Resolve record_id in background after user already received the result
+    ctx.resolve_task = asyncio.create_task(
+        _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
+    )
 
 
 @router.message(CommandStart())
@@ -363,6 +415,9 @@ async def cb_select_status(
             show_alert=True,
         )
         return
+
+    if ctx.resolve_task is not None and not ctx.resolve_task.done():
+        await ctx.resolve_task
 
     if not ctx.report.record_id:
         await callback.answer(
@@ -653,9 +708,25 @@ async def run_bot(settings: Settings) -> None:
     dp["active_checks"] = active_checks
     dp["settings"] = settings
 
+    warmup_task: asyncio.Task[None] | None = None
+
+    async def _warmup_intimcity() -> None:
+        try:
+            await intimcity.ensure_authenticated()
+            logger.info("IntimCity browser session warmed up and ready.")
+        except Exception:
+            logger.warning("Background IntimCity warmup did not complete; will connect on first check.")
+
+    async def on_startup() -> None:
+        nonlocal warmup_task
+        warmup_task = asyncio.create_task(_warmup_intimcity())
+
     async def on_shutdown() -> None:
+        if warmup_task is not None and not warmup_task.done():
+            warmup_task.cancel()
         await intimcity.close()
 
+    dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
 
     logger.info("Starting Telegram bot (allowed users: %d).", len(settings.allowed_user_ids))
