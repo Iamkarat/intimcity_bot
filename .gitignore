@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Playwright session, cookies, browser profiles & diagnostics
+.browser_state/
+browser_profile/
+storage_state.json
+*.cookies
+*.session
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# macOS & IDE
+.DS_Store
+.vscode/
+.idea/
+*.log
