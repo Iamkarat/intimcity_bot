@@ -18,5 +18,6 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY bot.py config.py keyboards.py states.py ./
 COPY services ./services
+COPY assets ./assets
 
 CMD ["python", "bot.py"]

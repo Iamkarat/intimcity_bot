@@ -1,0 +1,504 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+
+import bot as bot_module
+from config import Settings
+from keyboards import main_menu_keyboard, result_keyboard
+from services.intimcity import (
+    CheckType,
+    IntimCityError,
+    IntimCityService,
+    RecordStatus,
+    normalize_contact_for_match,
+    sanitize_site_comment,
+    select_unambiguous_record,
+)
+from services.parser import (
+    CheckReport,
+    CheckStats,
+    ModelReview,
+    StatsDiscrepancyError,
+    format_check_report,
+    parse_check_result,
+    split_telegram_messages,
+)
+from states import CheckStates
+
+
+def _make_settings(welcome_image_path: Path) -> Settings:
+    return Settings(
+        bot_token="123456:TESTTOKEN",
+        allowed_user_ids=frozenset({111111}),
+        intimcity_login="test_login",
+        intimcity_password="test_password",
+        intimcity_url="https://rlc.intimcity.cards/blacklist/probiv",
+        headless=True,
+        request_timeout_ms=5000,
+        session_dir=welcome_image_path.parent,
+        storage_state_path=welcome_image_path.parent / "storage_state.json",
+        welcome_image_path=welcome_image_path,
+    )
+
+
+class TestParserAndFormatting(unittest.TestCase):
+    def test_exact_prompt_example_counts(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 38 раз  (показать проверявших)",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "01.10.2025 (10 проверок, из них в 10 не был)",
+                "02.10.2025 (10 проверок, из них в 8 не был, в 2 проходящий)",
+                "03.10.2025 (15 проверок, из них в 15 не был)",
+                "04.10.2025 (2 проверки, из них в 2 проходящий)",
+                "05.10.2025 (1 проверка, не отмечен) Ваша проверка",
+            ],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        stats, reviews = parse_check_result(payload)
+        self.assertEqual(stats.total, 38)
+        self.assertEqual(stats.not_visited, 33)
+        self.assertEqual(stats.passed, 4)
+        self.assertEqual(stats.unmarked, 1)
+        self.assertEqual(stats.gemor, 0)
+        self.assertEqual(stats.virt, 0)
+        self.assertEqual(reviews, [])
+
+        report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
+        text = format_check_report(report)
+        expected = (
+            "🔎 Результат проверки\n\n"
+            "Ранее проверялся: 38 раз\n\n"
+            "❌ Не были: 33\n\n"
+            "❌✅ Проходящие: 4\n\n"
+            "✅ Не отмечены: 1\n\n"
+            "❗ Отзывы моделей\n\n"
+            "Отзывов нет."
+        )
+        self.assertEqual(text, expected)
+
+    def test_no_double_counting_your_check_annotation(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 8 раз (показать проверявших)",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "14.12.2025 (2 проверки, из них в 2 не был)",
+                "27.05.2026 (1 проверка, проходящий)",
+                "01.07.2026 (2 проверки, из них в 1 не был, в 1 не отмечен) одна из них Ваша (не отмечен)",
+                "05.08.2026 (2 проверки, из них в 1 проходящий, в 1 гемор) одна из них Ваша (проходящий)",
+                "07.11.2026 (1 проверка, вирт.) Ваша проверка",
+            ],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        stats, _ = parse_check_result(payload)
+        self.assertEqual(stats.total, 8)
+        self.assertEqual(stats.not_visited, 3)
+        self.assertEqual(stats.passed, 2)
+        self.assertEqual(stats.unmarked, 1)
+        self.assertEqual(stats.gemor, 1)
+        self.assertEqual(stats.virt, 1)
+        self.assertEqual(stats.computed_sum, 8)
+
+    def test_zero_checks_not_found(self) -> None:
+        payload = {
+            "declared_total_text": "Поиск в списке проверявшихся телефонов:\nПо запросу ничего не найдено",
+            "not_found_in_checked": True,
+            "probivka_rows": [],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        stats, reviews = parse_check_result(payload)
+        self.assertEqual(stats, CheckStats(total=0, not_visited=0, passed=0, unmarked=0))
+        self.assertEqual(reviews, [])
+
+    def test_discrepancy_declared_vs_rows_raises(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 10 раз",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "01.10.2025 (2 проверки, из них в 2 не был)",
+                "02.10.2025 (1 проверка, не отмечен)",
+            ],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        with self.assertRaises(StatsDiscrepancyError):
+            parse_check_result(payload)
+
+    def test_discrepancy_inside_single_date_raises(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 5 раз",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "01.10.2025 (5 проверок, из них в 2 не был, в 1 не отмечен)",
+            ],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        with self.assertRaises(StatsDiscrepancyError):
+            parse_check_result(payload)
+
+    def test_unknown_status_raises(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 1 раз",
+            "not_found_in_checked": False,
+            "probivka_rows": ["01.10.2025 (1 проверка, загадочный статус)"],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        with self.assertRaises(StatsDiscrepancyError):
+            parse_check_result(payload)
+
+    def test_full_reviews_preserved_and_split_without_truncation(self) -> None:
+        long_review_1 = "Отзыв 1: " + ("Подробный текст без сокращений. " * 90)
+        long_review_2 = "Отзыв 2: " + ("Ещё один очень длинный отзыв модели! " * 90)
+        payload = {
+            "declared_total_text": "Ранее проверялся: 2 раза",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "20.09.2025 (1 проверка, гемор)",
+                "28.10.2025 (1 проверка, гемор)",
+            ],
+            "gemor_entries": [
+                {
+                    "header": "Найдена запись: Подозрительнй клиент от 20 сентября 2025",
+                    "body_text": long_review_1,
+                    "extra_comments": [],
+                },
+                {
+                    "header": "Найдена запись о легком геморе: Динамщик от 28 октября 2025",
+                    "body_text": long_review_2,
+                    "extra_comments": [],
+                },
+            ],
+            "public_notes": [],
+        }
+        stats, reviews = parse_check_result(payload)
+        self.assertEqual(len(reviews), 2)
+        self.assertEqual(reviews[0].date, "20 сентября 2025")
+        self.assertEqual(reviews[0].category, "Подозрительный клиент")
+        self.assertEqual(reviews[0].text, long_review_1.strip())
+        self.assertEqual(reviews[1].text, long_review_2.strip())
+
+        report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
+        formatted = format_check_report(report)
+        chunks = split_telegram_messages(formatted, max_len=4096)
+        self.assertGreater(len(chunks), 1)
+        for c in chunks:
+            self.assertLessEqual(len(c), 4096)
+        rejoined = "\n\n".join(chunks)
+        self.assertIn(long_review_1.strip()[:120], rejoined)
+        self.assertIn(long_review_2.strip()[-120:], rejoined)
+
+
+class TestRecordDisambiguationAndValidators(unittest.TestCase):
+    def test_select_unambiguous_new_record(self) -> None:
+        before_ids = {"1001"}
+        after_rows = [
+            {
+                "id": "1001",
+                "dataType": "phone",
+                "contactText": "+7 (999) 111-22-33",
+                "href": "/blacklist/searchn?tel=%2B79991112233&nph=aaa",
+            },
+            {
+                "id": "1002",
+                "dataType": "phone",
+                "contactText": "+7 (999) 111-22-33",
+                "href": "/blacklist/searchn?tel=%2B79991112233&nph=bbb",
+            },
+        ]
+        rid, amb, url = select_unambiguous_record(
+            CheckType.PHONE, "+79991112233", before_ids, after_rows
+        )
+        self.assertEqual(rid, "1002")
+        self.assertFalse(amb)
+        self.assertEqual(url, "/blacklist/searchn?tel=%2B79991112233&nph=bbb")
+
+    def test_select_unambiguous_single_existing_record(self) -> None:
+        before_ids = {"1001"}
+        after_rows = [
+            {
+                "id": "1001",
+                "dataType": "telegram_userid",
+                "contactText": "555666777",
+                "href": "/blacklist/searchn?telegram_userid=555666777&nph=ccc",
+            }
+        ]
+        rid, amb, url = select_unambiguous_record(
+            CheckType.TELEGRAM, "555666777", before_ids, after_rows
+        )
+        self.assertEqual(rid, "1001")
+        self.assertFalse(amb)
+        self.assertIsNotNone(url)
+
+    def test_ambiguous_records_refused(self) -> None:
+        before_ids = {"1001", "1002"}
+        after_rows = [
+            {"id": "1001", "dataType": "phone", "contactText": "+7 (999) 111-22-33", "href": ""},
+            {"id": "1002", "dataType": "phone", "contactText": "+7 (999) 111-22-33", "href": ""},
+        ]
+        rid, amb, _ = select_unambiguous_record(
+            CheckType.PHONE, "+79991112233", before_ids, after_rows
+        )
+        self.assertIsNone(rid)
+        self.assertTrue(amb)
+
+    def test_validators_and_normalization(self) -> None:
+        self.assertEqual(bot_module.validate_phone("8 (999) 123-45-67"), "+79991234567")
+        self.assertEqual(bot_module.validate_phone("9991234567"), "+79991234567")
+        self.assertIsNone(bot_module.validate_phone("abc"))
+        self.assertEqual(bot_module.validate_telegram_id("123456789"), "123456789")
+        self.assertIsNone(bot_module.validate_telegram_id("@username"))
+        self.assertEqual(normalize_contact_for_match(CheckType.PHONE, "8 (999) 123-45-67"), "79991234567")
+        self.assertEqual(sanitize_site_comment("Тест! 123 😊"), "Тест! 123")
+        self.assertEqual(sanitize_site_comment("😊🔥"), "")
+
+    def test_no_mamba_in_keyboards_or_enums(self) -> None:
+        kb = main_menu_keyboard()
+        texts = [btn.text for row in kb.inline_keyboard for btn in row]
+        callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
+        self.assertEqual(texts, ["📞 Телефон", "✈️ Telegram ID"])
+        self.assertEqual(callbacks, ["check:phone", "check:telegram"])
+        self.assertEqual([t.value for t in CheckType], ["phone", "telegram"])
+
+        res_kb = result_keyboard("phone", token="abc123", can_mark=True)
+        res_texts = [[btn.text for btn in row] for row in res_kb.inline_keyboard]
+        self.assertEqual(
+            res_texts,
+            [
+                ["🟡 Не были", "🟢 Проходящие", "🔴 Геморы"],
+                ["🔄 Новая проверка", "🏠 Главное меню"],
+            ],
+        )
+
+
+class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.storage = MemoryStorage()
+        self.state = FSMContext(
+            storage=self.storage,
+            key=StorageKey(bot_id=1, chat_id=100, user_id=111111),
+        )
+        self.active_checks = bot_module.ActiveCheckStore()
+        self.intimcity = MagicMock(spec=IntimCityService)
+        self.bot = MagicMock()
+        self.bot.edit_message_text = AsyncMock()
+        self.bot.edit_message_reply_markup = AsyncMock()
+        self.bot.send_message = AsyncMock()
+
+    async def test_allowed_users_middleware_strict(self) -> None:
+        mw = bot_module.AllowedUsersMiddleware(frozenset({111111}))
+        handler = AsyncMock(return_value="ok")
+
+        allowed_msg = MagicMock(spec=bot_module.Message)
+        allowed_msg.answer = AsyncMock()
+        res = await mw(handler, allowed_msg, {"event_from_user": SimpleNamespace(id=111111)})
+        self.assertEqual(res, "ok")
+        handler.assert_awaited_once()
+
+        handler.reset_mock()
+        denied_msg = MagicMock(spec=bot_module.Message)
+        denied_msg.answer = AsyncMock()
+        res = await mw(handler, denied_msg, {"event_from_user": SimpleNamespace(id=999999)})
+        self.assertIsNone(res)
+        handler.assert_not_awaited()
+        denied_msg.answer.assert_awaited_once()
+
+    async def test_welcome_photo_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_img = Path(tmpdir) / "welcome.jpg"
+            msg = MagicMock()
+            msg.answer = AsyncMock()
+            msg.answer_photo = AsyncMock()
+
+            await bot_module._send_welcome(msg, _make_settings(missing_img))
+            msg.answer_photo.assert_not_awaited()
+            msg.answer.assert_awaited_once()
+            self.assertEqual(msg.answer.call_args.args[0], bot_module.WELCOME_TEXT)
+
+            # Now create non-empty welcome.jpg
+            missing_img.write_bytes(b"\xff\xd8\xff\xe0TESTJPEG")
+            msg.answer.reset_mock()
+            await bot_module._send_welcome(msg, _make_settings(missing_img))
+            msg.answer_photo.assert_awaited_once()
+            self.assertEqual(msg.answer_photo.call_args.kwargs["caption"], bot_module.WELCOME_TEXT)
+
+    async def test_status_flow_nebil_with_comment_and_save(self) -> None:
+        initial_report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=2, not_visited=1, passed=0, unmarked=1),
+            reviews=[],
+            record_id="55501",
+            searchn_url="/blacklist/searchn?tel=%2B79991112233&nph=xyz",
+        )
+        updated_report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=2, not_visited=2, passed=0, unmarked=0),
+            reviews=[],
+            record_id=None,
+        )
+        self.intimcity.apply_status_and_comment = AsyncMock(
+            return_value=(updated_report, "✅ Статус сохранён в IntimCity: 🟡 Не были\n💬 Комментарий: Не приехал")
+        )
+
+        token = self.active_checks.put(
+            bot_module.ActiveCheckContext(
+                user_id=111111,
+                chat_id=100,
+                result_message_id=777,
+                report=initial_report,
+            )
+        )
+
+        # Step 1: Click 🟡 Не были
+        cb1 = MagicMock()
+        cb1.data = f"st:nebil:{token}"
+        cb1.from_user = SimpleNamespace(id=111111)
+        cb1.answer = AsyncMock()
+        cb1.message = MagicMock()
+        cb1.message.answer = AsyncMock()
+        await bot_module.cb_select_status(cb1, self.state, self.active_checks)
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
+
+        # Step 2: Enter comment -> preview shown
+        msg_comment = MagicMock()
+        msg_comment.text = "Не приехал"
+        msg_comment.from_user = SimpleNamespace(id=111111)
+        msg_comment.answer = AsyncMock()
+        await bot_module.handle_status_comment_input(msg_comment, self.state, self.active_checks)
+        self.assertEqual(await self.state.get_state(), CheckStates.confirming_status.state)
+        self.assertIn("Предварительный просмотр", msg_comment.answer.call_args.args[0])
+        self.assertIn("Не приехал", msg_comment.answer.call_args.args[0])
+
+        # Step 3: Confirm save
+        cb_save = MagicMock()
+        cb_save.data = "st_act:save"
+        cb_save.from_user = SimpleNamespace(id=111111)
+        cb_save.answer = AsyncMock()
+        cb_save.message = MagicMock()
+        cb_save.message.edit_text = AsyncMock()
+
+        await bot_module.cb_confirm_save_status(
+            cb_save, self.state, self.bot, self.intimcity, self.active_checks
+        )
+
+        self.intimcity.apply_status_and_comment.assert_awaited_once_with(
+            check_type=CheckType.PHONE,
+            query_value="+79991112233",
+            record_id="55501",
+            status=RecordStatus.NEBIL,
+            comment="Не приехал",
+            searchn_url="/blacklist/searchn?tel=%2B79991112233&nph=xyz",
+        )
+        # Result message updated in Telegram & ephemeral context evicted
+        self.bot.edit_message_text.assert_awaited_once()
+        edited_text = self.bot.edit_message_text.call_args.kwargs["text"]
+        self.assertIn("❌ Не были: 2", edited_text)
+        self.assertIn("✅ Не отмечены: 0", edited_text)
+        self.assertIn("Статус сохранён в IntimCity", edited_text)
+        self.assertIsNone(self.active_checks.get(token))
+        self.assertIsNone(await self.state.get_state())
+
+    async def test_status_flow_skip_and_cancel_and_gemor_requires_comment(self) -> None:
+        report = CheckReport(
+            check_type="telegram",
+            query="123456789",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id="88801",
+        )
+        token = self.active_checks.put(
+            bot_module.ActiveCheckContext(
+                user_id=111111, chat_id=100, result_message_id=778, report=report
+            )
+        )
+
+        # Gemor cannot skip comment
+        cb_gemor = MagicMock()
+        cb_gemor.data = f"st:gemor:{token}"
+        cb_gemor.from_user = SimpleNamespace(id=111111)
+        cb_gemor.answer = AsyncMock()
+        cb_gemor.message = MagicMock()
+        cb_gemor.message.answer = AsyncMock()
+        await bot_module.cb_select_status(cb_gemor, self.state, self.active_checks)
+
+        cb_skip = MagicMock()
+        cb_skip.data = "st_act:skip"
+        cb_skip.from_user = SimpleNamespace(id=111111)
+        cb_skip.answer = AsyncMock()
+        cb_skip.message = MagicMock()
+        cb_skip.message.edit_text = AsyncMock()
+        await bot_module.cb_skip_comment(cb_skip, self.state, self.active_checks)
+        cb_skip.answer.assert_awaited_with("Для статуса «Геморы» комментарий обязателен.", show_alert=True)
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
+
+        # Cancel clears state without calling intimcity
+        cb_cancel = MagicMock()
+        cb_cancel.data = "st_act:cancel"
+        cb_cancel.from_user = SimpleNamespace(id=111111)
+        cb_cancel.answer = AsyncMock()
+        cb_cancel.message = MagicMock()
+        cb_cancel.message.edit_text = AsyncMock()
+        await bot_module.cb_cancel_status(cb_cancel, self.state)
+        self.assertIsNone(await self.state.get_state())
+
+    async def test_ambiguous_record_blocks_status_selection(self) -> None:
+        report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id=None,
+            record_ambiguous=True,
+        )
+        token = self.active_checks.put(
+            bot_module.ActiveCheckContext(
+                user_id=111111, chat_id=100, result_message_id=779, report=report
+            )
+        )
+        cb = MagicMock()
+        cb.data = f"st:prohod:{token}"
+        cb.from_user = SimpleNamespace(id=111111)
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.answer = AsyncMock()
+        await bot_module.cb_select_status(cb, self.state, self.active_checks)
+        cb.answer.assert_awaited_once()
+        self.assertTrue(cb.answer.call_args.kwargs.get("show_alert"))
+        self.assertIsNone(await self.state.get_state())
+
+    async def test_service_safety_guards_without_touching_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = IntimCityService(_make_settings(Path(tmpdir) / "welcome.jpg"))
+            with self.assertRaises(IntimCityError):
+                await svc.apply_status_and_comment(
+                    check_type=CheckType.PHONE,
+                    query_value="+79991112233",
+                    record_id=None,
+                    status=RecordStatus.NEBIL,
+                )
+            with self.assertRaises(IntimCityError):
+                await svc.apply_status_and_comment(
+                    check_type=CheckType.PHONE,
+                    query_value="+79991112233",
+                    record_id="12345",
+                    status=RecordStatus.GEMOR,
+                    comment="   ",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

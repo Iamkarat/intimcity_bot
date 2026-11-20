@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 DEFAULT_INTIMCITY_URL = "https://rlc.intimcity.cards/blacklist/probiv"
+DEFAULT_WELCOME_IMAGE_PATH = BASE_DIR / "assets" / "welcome.jpg"
 
 
 def _parse_allowed_user_ids(raw: str) -> frozenset[int]:
@@ -19,7 +20,7 @@ def _parse_allowed_user_ids(raw: str) -> frozenset[int]:
             continue
         if not value.isdigit():
             raise ValueError(
-                f"Некорректный Telegram ID в ALLOWED_USER_IDS: ожидается целое число"
+                "Некорректный Telegram ID в ALLOWED_USER_IDS: ожидается целое число"
             )
         user_ids.add(int(value))
     return frozenset(user_ids)
@@ -42,8 +43,7 @@ class Settings:
     request_timeout_ms: int
     session_dir: Path
     storage_state_path: Path
-    verified_users_path: Path
-    access_answer: str
+    welcome_image_path: Path
 
     def __repr__(self) -> str:
         return (
@@ -112,6 +112,5 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         request_timeout_ms=timeout_ms,
         session_dir=session_dir,
         storage_state_path=session_dir / "storage_state.json",
-        verified_users_path=session_dir / "verified_users.json",
-        access_answer=os.getenv("ACCESS_ANSWER", "ананас").strip().lower() or "ананас",
+        welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
     )

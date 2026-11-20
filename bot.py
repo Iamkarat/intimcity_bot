@@ -1,30 +1,45 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import os
 import re
+import secrets
 import socket
-from pathlib import Path
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import CallbackQuery, FSInputFile, Message, TelegramObject
 
 from config import Settings, load_settings
-from keyboards import main_menu_keyboard, result_keyboard
+from keyboards import (
+    comment_prompt_keyboard,
+    confirm_status_keyboard,
+    main_menu_keyboard,
+    result_keyboard,
+)
 from services.intimcity import (
+    MAX_COMMENT_LENGTH,
     CheckType,
     IntimCityAuthError,
     IntimCityError,
     IntimCityService,
     IntimCityTimeoutError,
     ManualVerificationRequiredError,
+    RecordStatus,
+    sanitize_site_comment,
+)
+from services.parser import (
+    CheckReport,
+    TELEGRAM_MAX_MESSAGE_LEN,
+    format_check_report,
+    split_telegram_messages,
 )
 from states import CheckStates
 
@@ -37,70 +52,54 @@ logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 logger = logging.getLogger("intimcity_bot")
 
 WELCOME_TEXT = (
-    "Здравствуйте! 👋\n\n"
-    "Добро пожаловать в систему проверки.\n\n"
+    "Здравствуйте! 👁️\n\n"
+    "Добро пожаловать в PRESIDENT CHECK.\n\n"
     "Выберите тип проверки:"
 )
 
-RIDDLE_TEXT = (
-    "🔒 Для доступа к боту отгадайте загадку:\n\n"
-    "Жёлтый и сладкий внутри, в твёрдой чешуе снаружи, "
-    "с зелёным хохолком на макушке. Что это?\n\n"
-    "Напишите ответ одним словом:"
-)
-
-MAX_RESULT_CHARS = 3500
+MAX_ACTIVE_CONTEXTS = 50
 
 router = Router()
 
 
-class AccessStore:
-    """Stores numeric Telegram IDs that passed the access riddle."""
+@dataclass
+class ActiveCheckContext:
+    user_id: int
+    chat_id: int
+    result_message_id: int
+    report: CheckReport
+    is_multipart: bool = False
+    saved: bool = False
+    saving: bool = False
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._verified_ids: set[int] = self._load()
 
-    def _load(self) -> set[int]:
-        if not self._path.exists():
-            return set()
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return {int(x) for x in data if isinstance(x, int)}
-        except (OSError, ValueError, TypeError):
-            pass
-        return set()
+class ActiveCheckStore:
+    """Ephemeral in-memory store for active result buttons; never persisted to disk."""
 
-    def is_verified(self, user_id: int) -> bool:
-        return user_id in self._verified_ids
+    def __init__(self, max_size: int = MAX_ACTIVE_CONTEXTS) -> None:
+        self._max_size = max_size
+        self._items: OrderedDict[str, ActiveCheckContext] = OrderedDict()
 
-    def grant(self, user_id: int) -> None:
-        self._verified_ids.add(user_id)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(
-            json.dumps(sorted(self._verified_ids)),
-            encoding="utf-8",
-        )
-        try:
-            os.chmod(self._path, 0o600)
-        except OSError:
-            pass
+    def put(self, ctx: ActiveCheckContext) -> str:
+        token = secrets.token_hex(6)
+        self._items[token] = ctx
+        self._items.move_to_end(token)
+        while len(self._items) > self._max_size:
+            self._items.popitem(last=False)
+        return token
+
+    def get(self, token: str) -> ActiveCheckContext | None:
+        return self._items.get(token)
+
+    def remove(self, token: str) -> None:
+        self._items.pop(token, None)
 
 
 class AllowedUsersMiddleware(BaseMiddleware):
-    def __init__(
-        self,
-        allowed_user_ids: frozenset[int],
-        access_store: AccessStore,
-        access_answer: str,
-    ) -> None:
-        self._allowed_user_ids = allowed_user_ids
-        self._access_store = access_store
-        self._access_answer = access_answer.strip().lower()
+    """Restricts bot access strictly to ALLOWED_USER_IDS from .env."""
 
-    def _has_access(self, user_id: int) -> bool:
-        return user_id in self._allowed_user_ids or self._access_store.is_verified(user_id)
+    def __init__(self, allowed_user_ids: frozenset[int]) -> None:
+        self._allowed_user_ids = allowed_user_ids
 
     async def __call__(
         self,
@@ -112,27 +111,15 @@ class AllowedUsersMiddleware(BaseMiddleware):
         if user is None:
             return None
 
-        if self._has_access(user.id):
+        if user.id in self._allowed_user_ids:
             return await handler(event, data)
 
         if isinstance(event, CallbackQuery):
-            await event.answer("Сначала отгадайте загадку для доступа.", show_alert=True)
-            if event.message:
-                await event.message.answer(RIDDLE_TEXT)
+            await event.answer("⛔ Доступ к боту ограничен.", show_alert=True)
             return None
 
         if isinstance(event, Message):
-            answer = (event.text or "").strip().lower()
-            if answer == self._access_answer:
-                self._access_store.grant(user.id)
-                await event.answer("✅ Верно! Доступ к боту открыт.")
-                await event.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
-                return None
-
-            if answer == "/start" or not answer:
-                await event.answer(RIDDLE_TEXT)
-            else:
-                await event.answer(f"❌ Неверно. Попробуйте ещё раз.\n\n{RIDDLE_TEXT}")
+            await event.answer("⛔ Доступ к боту ограничен.")
             return None
 
         return None
@@ -164,42 +151,45 @@ def validate_telegram_id(raw: str) -> str | None:
     return None
 
 
-def validate_mamba_id(raw: str) -> str | None:
-    text = raw.strip()
-    if re.fullmatch(r"\d{1,10}", text) and int(text) > 0:
-        return text
-    return None
+def format_error_response(error_text: str) -> str:
+    return f"⚠️ Ошибка проверки\n\n{error_text}"
 
 
-def format_success_response(check_type: CheckType, query: str, answer: str) -> str:
-    clean_answer = answer.strip()
-    if len(clean_answer) > MAX_RESULT_CHARS:
-        clean_answer = clean_answer[:MAX_RESULT_CHARS].rstrip() + "\n… [ответ сокращён]"
+def format_status_preview(status: RecordStatus, comment: str) -> str:
+    status_line = (
+        f"{status.label} (Лёгкий гемор — Другое)"
+        if status == RecordStatus.GEMOR
+        else status.label
+    )
+    comment_line = comment if comment else "без комментария"
     return (
-        "🔎 Результат проверки\n\n"
-        f"Тип: {check_type.label}\n\n"
-        f"Запрос: {query}\n\n"
-        "Статус: Проверка завершена\n\n"
-        "Ответ системы:\n"
-        f"{clean_answer}"
+        "📝 Предварительный просмотр\n\n"
+        f"Статус: {status_line}\n"
+        f"Комментарий: {comment_line}\n\n"
+        "Сохранить изменения в IntimCity?"
     )
 
 
-def format_error_response(check_type: CheckType, query: str, error_text: str) -> str:
-    return (
-        "🔎 Результат проверки\n\n"
-        f"Тип: {check_type.label}\n\n"
-        f"Запрос: {query}\n\n"
-        "Статус: Ошибка проверки\n\n"
-        "Ответ системы:\n"
-        f"{error_text}"
-    )
+async def _send_welcome(target: Message, settings: Settings) -> None:
+    image_path = settings.welcome_image_path
+    if image_path.is_file() and image_path.stat().st_size > 0:
+        try:
+            await target.answer_photo(
+                photo=FSInputFile(image_path),
+                caption=WELCOME_TEXT,
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+        except (OSError, TelegramBadRequest):
+            logger.warning("Welcome image could not be sent; falling back to text.")
+    await target.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
 
 
 async def _execute_check(
     message: Message,
     state: FSMContext,
     intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
     check_type: CheckType,
     query: str,
 ) -> None:
@@ -207,46 +197,80 @@ async def _execute_check(
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
     try:
-        system_answer = await intimcity.check(check_type, query)
-        reply_text = format_success_response(check_type, query, system_answer)
-    except ManualVerificationRequiredError as exc:
-        reply_text = format_error_response(check_type, query, str(exc))
-    except IntimCityTimeoutError as exc:
-        reply_text = format_error_response(check_type, query, str(exc))
-    except IntimCityAuthError as exc:
-        reply_text = format_error_response(check_type, query, str(exc))
-    except IntimCityError as exc:
-        reply_text = format_error_response(check_type, query, str(exc))
+        report = await intimcity.check(check_type, query)
+        formatted = format_check_report(report)
+    except (
+        ManualVerificationRequiredError,
+        IntimCityTimeoutError,
+        IntimCityAuthError,
+        IntimCityError,
+    ) as exc:
+        await status_msg.edit_text(
+            format_error_response(str(exc)),
+            reply_markup=result_keyboard(check_type.value, can_mark=False),
+        )
+        return
     except Exception:
         logger.exception("Unexpected error during check execution.")
-        reply_text = format_error_response(
-            check_type,
-            query,
-            "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже.",
+        await status_msg.edit_text(
+            format_error_response(
+                "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
+            ),
+            reply_markup=result_keyboard(check_type.value, can_mark=False),
         )
+        return
 
-    await status_msg.edit_text(
-        reply_text,
-        reply_markup=result_keyboard(check_type.value),
+    chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
+    user_id = message.from_user.id if message.from_user else 0
+    ctx = ActiveCheckContext(
+        user_id=user_id,
+        chat_id=status_msg.chat.id,
+        result_message_id=status_msg.message_id,
+        report=report,
+        is_multipart=len(chunks) > 1,
     )
+    token = active_checks.put(ctx)
+    markup = result_keyboard(check_type.value, token=token, can_mark=True)
+
+    if len(chunks) == 1:
+        await status_msg.edit_text(chunks[0], reply_markup=markup)
+    else:
+        await status_msg.edit_text(chunks[0])
+        last_msg = status_msg
+        for idx, chunk in enumerate(chunks[1:], start=1):
+            is_last = idx == len(chunks) - 1
+            last_msg = await message.answer(
+                chunk,
+                reply_markup=markup if is_last else None,
+            )
+        ctx.result_message_id = last_msg.message_id
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext) -> None:
+async def cmd_start(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+) -> None:
     await state.clear()
-    await message.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
+    await _send_welcome(message, settings)
 
 
 @router.callback_query(F.data == "action:main_menu")
-async def cb_main_menu(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_main_menu(
+    callback: CallbackQuery,
+    state: FSMContext,
+    settings: Settings,
+) -> None:
     await state.clear()
     await callback.answer()
     if callback.message:
-        await callback.message.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
+        await _send_welcome(callback.message, settings)
 
 
 @router.callback_query(F.data == "check:phone")
 async def cb_check_phone(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(CheckStates.waiting_phone)
     await callback.answer()
     if callback.message:
@@ -255,18 +279,11 @@ async def cb_check_phone(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "check:telegram")
 async def cb_check_telegram(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(CheckStates.waiting_telegram_id)
     await callback.answer()
     if callback.message:
         await callback.message.answer("Введите числовой Telegram ID:")
-
-
-@router.callback_query(F.data == "check:mamba")
-async def cb_check_mamba(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.set_state(CheckStates.waiting_mamba_id)
-    await callback.answer()
-    if callback.message:
-        await callback.message.answer("Введите Мамба ID:")
 
 
 @router.message(CheckStates.waiting_phone)
@@ -274,6 +291,7 @@ async def handle_phone_input(
     message: Message,
     state: FSMContext,
     intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
 ) -> None:
     phone = validate_phone(message.text or "")
     if phone is None:
@@ -282,7 +300,9 @@ async def handle_phone_input(
             "Введите номер в формате +79991234567:"
         )
         return
-    await _execute_check(message, state, intimcity, CheckType.PHONE, phone)
+    await _execute_check(
+        message, state, intimcity, active_checks, CheckType.PHONE, phone
+    )
 
 
 @router.message(CheckStates.waiting_telegram_id)
@@ -290,6 +310,7 @@ async def handle_telegram_id_input(
     message: Message,
     state: FSMContext,
     intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
 ) -> None:
     telegram_id = validate_telegram_id(message.text or "")
     if telegram_id is None:
@@ -298,23 +319,311 @@ async def handle_telegram_id_input(
             "Введите числовой Telegram ID (только цифры):"
         )
         return
-    await _execute_check(message, state, intimcity, CheckType.TELEGRAM, telegram_id)
+    await _execute_check(
+        message, state, intimcity, active_checks, CheckType.TELEGRAM, telegram_id
+    )
 
 
-@router.message(CheckStates.waiting_mamba_id)
-async def handle_mamba_id_input(
-    message: Message,
+@router.callback_query(F.data.startswith("st:"))
+async def cb_select_status(
+    callback: CallbackQuery,
     state: FSMContext,
-    intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
 ) -> None:
-    mamba_id = validate_mamba_id(message.text or "")
-    if mamba_id is None:
-        await message.answer(
-            "Некорректный Мамба ID.\n"
-            "Введите числовой Мамба ID (только цифры, до 10 знаков):"
+    parts = (callback.data or "").split(":", 2)
+    if len(parts) != 3:
+        await callback.answer("Некорректное действие.", show_alert=True)
+        return
+
+    _, raw_status, token = parts
+    try:
+        status = RecordStatus(raw_status)
+    except ValueError:
+        await callback.answer("Неизвестный статус.", show_alert=True)
+        return
+
+    ctx = active_checks.get(token)
+    if ctx is None or ctx.user_id != callback.from_user.id:
+        await callback.answer(
+            "Данные этой проверки устарели. Выполните новую проверку.",
+            show_alert=True,
         )
         return
-    await _execute_check(message, state, intimcity, CheckType.MAMBA, mamba_id)
+
+    if ctx.saved:
+        await callback.answer(
+            "Статус для этой записи уже был сохранён.",
+            show_alert=True,
+        )
+        return
+
+    if ctx.saving:
+        await callback.answer(
+            "Сохранение уже выполняется, подождите...",
+            show_alert=True,
+        )
+        return
+
+    if not ctx.report.record_id:
+        await callback.answer(
+            "Целевую запись невозможно однозначно определить на сайте IntimCity. "
+            "Операция остановлена.",
+            show_alert=True,
+        )
+        return
+
+    await state.set_state(CheckStates.waiting_status_comment)
+    await state.update_data(
+        pending_token=token,
+        pending_status=status.value,
+        pending_comment="",
+    )
+    await callback.answer()
+
+    if callback.message:
+        if status == RecordStatus.GEMOR:
+            await callback.message.answer(
+                f"Выбран статус: {status.label}\n\n"
+                "Для статуса «Геморы» сайт IntimCity требует указать комментарий "
+                "с описанием инцидента.\nВведите комментарий:",
+                reply_markup=comment_prompt_keyboard(allow_skip=False),
+            )
+        else:
+            await callback.message.answer(
+                f"Выбран статус: {status.label}\n\n"
+                "Введите комментарий (пометку) или нажмите «Пропустить»:",
+                reply_markup=comment_prompt_keyboard(allow_skip=True),
+            )
+
+
+@router.message(CheckStates.waiting_status_comment)
+async def handle_status_comment_input(
+    message: Message,
+    state: FSMContext,
+    active_checks: ActiveCheckStore,
+) -> None:
+    data = await state.get_data()
+    token = data.get("pending_token", "")
+    raw_status = data.get("pending_status", "")
+
+    ctx = active_checks.get(token)
+    if ctx is None or not message.from_user or ctx.user_id != message.from_user.id:
+        await state.clear()
+        await message.answer(
+            "Сессия изменения статуса устарела. Выполните новую проверку.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    status = RecordStatus(raw_status)
+    raw_text = (message.text or "").strip()
+    if not raw_text:
+        await message.answer(
+            "Пожалуйста, отправьте текстовый комментарий или выберите действие кнопкой ниже.",
+            reply_markup=comment_prompt_keyboard(allow_skip=status != RecordStatus.GEMOR),
+        )
+        return
+
+    if len(raw_text) > MAX_COMMENT_LENGTH:
+        await message.answer(
+            f"Комментарий слишком длинный (максимум {MAX_COMMENT_LENGTH} символов). "
+            "Сократите текст и отправьте снова:",
+            reply_markup=comment_prompt_keyboard(allow_skip=status != RecordStatus.GEMOR),
+        )
+        return
+
+    clean_comment = sanitize_site_comment(raw_text)
+    if not clean_comment:
+        await message.answer(
+            "Комментарий содержит только символы, которые не поддерживаются сайтом IntimCity.\n"
+            "Введите текст буквами или цифрами:",
+            reply_markup=comment_prompt_keyboard(allow_skip=status != RecordStatus.GEMOR),
+        )
+        return
+
+    await state.set_state(CheckStates.confirming_status)
+    await state.update_data(pending_comment=clean_comment)
+    await message.answer(
+        format_status_preview(status, clean_comment),
+        reply_markup=confirm_status_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "st_act:skip", CheckStates.waiting_status_comment)
+async def cb_skip_comment(
+    callback: CallbackQuery,
+    state: FSMContext,
+    active_checks: ActiveCheckStore,
+) -> None:
+    data = await state.get_data()
+    token = data.get("pending_token", "")
+    raw_status = data.get("pending_status", "")
+
+    ctx = active_checks.get(token)
+    if ctx is None or ctx.user_id != callback.from_user.id:
+        await state.clear()
+        await callback.answer("Сессия устарела.", show_alert=True)
+        return
+
+    status = RecordStatus(raw_status)
+    if status == RecordStatus.GEMOR:
+        await callback.answer(
+            "Для статуса «Геморы» комментарий обязателен.",
+            show_alert=True,
+        )
+        return
+
+    await state.set_state(CheckStates.confirming_status)
+    await state.update_data(pending_comment="")
+    await callback.answer()
+
+    preview = format_status_preview(status, "")
+    if callback.message:
+        await callback.message.edit_text(preview, reply_markup=confirm_status_keyboard())
+
+
+@router.callback_query(F.data == "st_act:cancel")
+async def cb_cancel_status(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.answer("Отменено")
+    if callback.message:
+        try:
+            await callback.message.edit_text("❌ Изменение статуса отменено.")
+        except TelegramBadRequest:
+            pass
+
+
+@router.callback_query(F.data == "st_act:save", CheckStates.confirming_status)
+async def cb_confirm_save_status(
+    callback: CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+    intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
+) -> None:
+    data = await state.get_data()
+    token = data.get("pending_token", "")
+    raw_status = data.get("pending_status", "")
+    comment = data.get("pending_comment", "")
+
+    ctx = active_checks.get(token)
+    if ctx is None or ctx.user_id != callback.from_user.id:
+        await state.clear()
+        await callback.answer("Сессия сохранения устарела.", show_alert=True)
+        return
+
+    if ctx.saved:
+        await state.clear()
+        await callback.answer("Статус уже был сохранён ранее.", show_alert=True)
+        return
+
+    if ctx.saving:
+        await callback.answer("Сохранение уже выполняется...", show_alert=True)
+        return
+
+    status = RecordStatus(raw_status)
+    check_type = CheckType(ctx.report.check_type)
+    ctx.saving = True
+    await callback.answer()
+
+    if callback.message:
+        try:
+            await callback.message.edit_text(
+                "⏳ Сохраняю статус и проверяю на сайте IntimCity..."
+            )
+        except TelegramBadRequest:
+            pass
+
+    try:
+        updated_report, status_note = await intimcity.apply_status_and_comment(
+            check_type=check_type,
+            query_value=ctx.report.query,
+            record_id=ctx.report.record_id,
+            status=status,
+            comment=comment,
+            searchn_url=ctx.report.searchn_url,
+        )
+    except (
+        ManualVerificationRequiredError,
+        IntimCityTimeoutError,
+        IntimCityAuthError,
+        IntimCityError,
+    ) as exc:
+        ctx.saving = False
+        await state.clear()
+        if callback.message:
+            await callback.message.edit_text(
+                f"⚠️ Не удалось сохранить статус:\n\n{exc}"
+            )
+        return
+    except Exception:
+        ctx.saving = False
+        await state.clear()
+        logger.exception("Unexpected error while saving status to IntimCity.")
+        if callback.message:
+            await callback.message.edit_text(
+                "⚠️ Произошла внутренняя ошибка при сохранении статуса в IntimCity."
+            )
+        return
+
+    # Success: mark saved, drop ephemeral context, clear FSM state (no history stored)
+    ctx.saved = True
+    ctx.saving = False
+    active_checks.remove(token)
+    await state.clear()
+
+    final_report = updated_report or ctx.report
+    updated_text = format_check_report(final_report, applied_status_note=status_note)
+    updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
+    final_markup = result_keyboard(check_type.value, can_mark=False)
+
+    # Update the original result message in Telegram
+    if not ctx.is_multipart and len(updated_chunks) == 1:
+        try:
+            await bot.edit_message_text(
+                chat_id=ctx.chat_id,
+                message_id=ctx.result_message_id,
+                text=updated_chunks[0],
+                reply_markup=final_markup,
+            )
+        except TelegramBadRequest:
+            logger.warning("Could not edit original result message text; sending fresh update.")
+            await bot.send_message(
+                chat_id=ctx.chat_id,
+                text=updated_chunks[0],
+                reply_markup=final_markup,
+            )
+    else:
+        # Remove status buttons from the previous multipart result tail and send updated summary
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=ctx.chat_id,
+                message_id=ctx.result_message_id,
+                reply_markup=final_markup,
+            )
+        except TelegramBadRequest:
+            pass
+        for idx, chunk in enumerate(updated_chunks):
+            is_last = idx == len(updated_chunks) - 1
+            await bot.send_message(
+                chat_id=ctx.chat_id,
+                text=chunk,
+                reply_markup=final_markup if is_last else None,
+            )
+
+    if callback.message:
+        try:
+            await callback.message.edit_text(
+                f"✅ Изменения сохранены и подтверждены на сайте IntimCity.\n\n{status_note}"
+            )
+        except TelegramBadRequest:
+            pass
+
+
+@router.callback_query(F.data.startswith("st_act:"))
+async def cb_stale_status_action(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.answer("Действие уже неактуально.", show_alert=True)
 
 
 @router.message()
@@ -333,18 +642,16 @@ async def run_bot(settings: Settings) -> None:
     bot = Bot(token=settings.bot_token, session=session)
     dp = Dispatcher(storage=MemoryStorage())
 
-    access_store = AccessStore(settings.verified_users_path)
-    middleware = AllowedUsersMiddleware(
-        allowed_user_ids=settings.allowed_user_ids,
-        access_store=access_store,
-        access_answer=settings.access_answer,
-    )
+    middleware = AllowedUsersMiddleware(allowed_user_ids=settings.allowed_user_ids)
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)
 
     intimcity = IntimCityService(settings)
+    active_checks = ActiveCheckStore()
     dp["intimcity"] = intimcity
+    dp["active_checks"] = active_checks
+    dp["settings"] = settings
 
     async def on_shutdown() -> None:
         await intimcity.close()
