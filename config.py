@@ -43,6 +43,8 @@ class Settings:
     request_timeout_ms: int
     session_dir: Path
     storage_state_path: Path
+    verified_users_path: Path
+    access_answer: str
     welcome_image_path: Path
 
     def __repr__(self) -> str:
@@ -112,5 +114,7 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         request_timeout_ms=timeout_ms,
         session_dir=session_dir,
         storage_state_path=session_dir / "storage_state.json",
+        verified_users_path=session_dir / "verified_users.json",
+        access_answer=os.getenv("ACCESS_ANSWER", "ананас").strip().lower() or "ананас",
         welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
     )

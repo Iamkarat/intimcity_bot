@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import re
 import secrets
 import socket
 from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
@@ -57,6 +60,13 @@ WELCOME_TEXT = (
     "Выберите тип проверки:"
 )
 
+RIDDLE_TEXT = (
+    "🔒 Для доступа к боту отгадайте загадку:\n\n"
+    "Жёлтый и сладкий внутри, в твёрдой чешуе снаружи, "
+    "с зелёным хохолком на макушке. Что это?\n\n"
+    "Напишите ответ одним словом:"
+)
+
 MAX_ACTIVE_CONTEXTS = 50
 
 # In-memory cache for Telegram welcome photo file_id keyed by (path, mtime_ns, size)
@@ -99,11 +109,57 @@ class ActiveCheckStore:
         self._items.pop(token, None)
 
 
-class AllowedUsersMiddleware(BaseMiddleware):
-    """Restricts bot access strictly to ALLOWED_USER_IDS from .env."""
+class AccessStore:
+    """Stores numeric Telegram IDs that passed the access riddle."""
 
-    def __init__(self, allowed_user_ids: frozenset[int]) -> None:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._verified_ids: set[int] = self._load()
+
+    def _load(self) -> set[int]:
+        if not self._path.exists():
+            return set()
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return {int(x) for x in data if isinstance(x, int)}
+        except (OSError, ValueError, TypeError):
+            pass
+        return set()
+
+    def is_verified(self, user_id: int) -> bool:
+        return user_id in self._verified_ids
+
+    def grant(self, user_id: int) -> None:
+        self._verified_ids.add(user_id)
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(
+            json.dumps(sorted(self._verified_ids)),
+            encoding="utf-8",
+        )
+        try:
+            os.chmod(self._path, 0o600)
+        except OSError:
+            pass
+
+
+class AllowedUsersMiddleware(BaseMiddleware):
+    """Grants access to ALLOWED_USER_IDS immediately and to others after solving the riddle."""
+
+    def __init__(
+        self,
+        allowed_user_ids: frozenset[int],
+        access_store: AccessStore,
+        access_answer: str,
+        settings: Settings,
+    ) -> None:
         self._allowed_user_ids = allowed_user_ids
+        self._access_store = access_store
+        self._access_answer = access_answer.strip().lower()
+        self._settings = settings
+
+    def _has_access(self, user_id: int) -> bool:
+        return user_id in self._allowed_user_ids or self._access_store.is_verified(user_id)
 
     async def __call__(
         self,
@@ -115,15 +171,27 @@ class AllowedUsersMiddleware(BaseMiddleware):
         if user is None:
             return None
 
-        if user.id in self._allowed_user_ids:
+        if self._has_access(user.id):
             return await handler(event, data)
 
         if isinstance(event, CallbackQuery):
-            await event.answer("⛔ Доступ к боту ограничен.", show_alert=True)
+            await event.answer("Сначала отгадайте загадку для доступа.", show_alert=True)
+            if event.message:
+                await event.message.answer(RIDDLE_TEXT)
             return None
 
         if isinstance(event, Message):
-            await event.answer("⛔ Доступ к боту ограничен.")
+            answer = (event.text or "").strip().lower()
+            if answer == self._access_answer:
+                self._access_store.grant(user.id)
+                await event.answer("✅ Верно! Доступ к боту открыт.")
+                await _send_welcome(event, self._settings)
+                return None
+
+            if answer == "/start" or not answer:
+                await event.answer(RIDDLE_TEXT)
+            else:
+                await event.answer(f"❌ Неверно. Попробуйте ещё раз.\n\n{RIDDLE_TEXT}")
             return None
 
         return None
@@ -697,7 +765,13 @@ async def run_bot(settings: Settings) -> None:
     bot = Bot(token=settings.bot_token, session=session)
     dp = Dispatcher(storage=MemoryStorage())
 
-    middleware = AllowedUsersMiddleware(allowed_user_ids=settings.allowed_user_ids)
+    access_store = AccessStore(settings.verified_users_path)
+    middleware = AllowedUsersMiddleware(
+        allowed_user_ids=settings.allowed_user_ids,
+        access_store=access_store,
+        access_answer=settings.access_answer,
+        settings=settings,
+    )
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)

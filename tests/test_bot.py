@@ -45,6 +45,8 @@ def _make_settings(welcome_image_path: Path) -> Settings:
         request_timeout_ms=5000,
         session_dir=welcome_image_path.parent,
         storage_state_path=welcome_image_path.parent / "storage_state.json",
+        verified_users_path=welcome_image_path.parent / "verified_users.json",
+        access_answer="ананас",
         welcome_image_path=welcome_image_path,
     )
 
@@ -297,23 +299,49 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.send_message = AsyncMock()
 
-    async def test_allowed_users_middleware_strict(self) -> None:
-        mw = bot_module.AllowedUsersMiddleware(frozenset({111111}))
-        handler = AsyncMock(return_value="ok")
+    async def test_allowed_users_middleware_with_riddle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            store = bot_module.AccessStore(settings.verified_users_path)
+            mw = bot_module.AllowedUsersMiddleware(
+                allowed_user_ids=frozenset({111111}),
+                access_store=store,
+                access_answer="ананас",
+                settings=settings,
+            )
+            handler = AsyncMock(return_value="ok")
 
-        allowed_msg = MagicMock(spec=bot_module.Message)
-        allowed_msg.answer = AsyncMock()
-        res = await mw(handler, allowed_msg, {"event_from_user": SimpleNamespace(id=111111)})
-        self.assertEqual(res, "ok")
-        handler.assert_awaited_once()
+            # Allowed ID passes immediately
+            allowed_msg = MagicMock(spec=bot_module.Message)
+            allowed_msg.answer = AsyncMock()
+            res = await mw(handler, allowed_msg, {"event_from_user": SimpleNamespace(id=111111)})
+            self.assertEqual(res, "ok")
+            handler.assert_awaited_once()
 
-        handler.reset_mock()
-        denied_msg = MagicMock(spec=bot_module.Message)
-        denied_msg.answer = AsyncMock()
-        res = await mw(handler, denied_msg, {"event_from_user": SimpleNamespace(id=999999)})
-        self.assertIsNone(res)
-        handler.assert_not_awaited()
-        denied_msg.answer.assert_awaited_once()
+            # Unknown user gets the riddle on /start
+            handler.reset_mock()
+            start_msg = MagicMock(spec=bot_module.Message)
+            start_msg.text = "/start"
+            start_msg.answer = AsyncMock()
+            res = await mw(handler, start_msg, {"event_from_user": SimpleNamespace(id=999999)})
+            self.assertIsNone(res)
+            handler.assert_not_awaited()
+            start_msg.answer.assert_awaited_once_with(bot_module.RIDDLE_TEXT)
+
+            # Correct riddle answer grants persistent access and sends welcome menu
+            answer_msg = MagicMock(spec=bot_module.Message)
+            answer_msg.text = "Ананас"
+            answer_msg.answer = AsyncMock()
+            answer_msg.answer_photo = AsyncMock()
+            await mw(handler, answer_msg, {"event_from_user": SimpleNamespace(id=999999)})
+            self.assertTrue(store.is_verified(999999))
+
+            # Next message passes through handler directly
+            next_msg = MagicMock(spec=bot_module.Message)
+            next_msg.answer = AsyncMock()
+            res = await mw(handler, next_msg, {"event_from_user": SimpleNamespace(id=999999)})
+            self.assertEqual(res, "ok")
+            handler.assert_awaited_once()
 
     async def test_welcome_photo_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
