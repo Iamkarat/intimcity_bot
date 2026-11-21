@@ -78,13 +78,54 @@ class TestParserAndFormatting(unittest.TestCase):
         report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
         text = format_check_report(report)
         expected = (
-            "🔎 Результат проверки\n\n"
-            "Ранее проверялся: 38 раз\n\n"
-            "❌ Не были: 33\n\n"
-            "❌✅ Проходящие: 4\n\n"
-            "✅ Не отмечены: 1\n\n"
-            "❗ Отзывы моделей\n\n"
-            "Отзывов нет."
+            "01.10.2025 10 не был ⚪️\n"
+            "02.10.2025 2 проходящий✅\n"
+            "02.10.2025 8 не был ⚪️\n"
+            "03.10.2025 15 не был ⚪️\n"
+            "04.10.2025 2 проходящий✅\n"
+            "05.10.2025 не отмечен ▫️\n\n"
+            "38 проверок всего\n"
+            "4 проходки✅\n"
+            "33 не был ⚪️\n"
+            "1 не отмечен ▫️\n\n"
+            "Геморы не найдены"
+        )
+        self.assertEqual(text, expected)
+
+    def test_reference_screenshot_design(self) -> None:
+        payload = {
+            "declared_total_text": "Ранее проверялся: 5 раз",
+            "not_found_in_checked": False,
+            "probivka_rows": [
+                "10.02.2024 (1 проверка, проходящий)",
+                "29.09.2024 (1 проверка, не был)",
+                "16.12.2024 (1 проверка, не был)",
+                "21.11.2026 (2 проверки, из них в 1 не был, в 1 гемор)",
+            ],
+            "gemor_entries": [
+                {
+                    "header": "Найдена запись о реальном геморе: Другое от 21.11.2026",
+                    "body_text": "Тушит бычки об женщин",
+                    "extra_comments": [],
+                }
+            ],
+            "public_notes": [],
+        }
+        stats, reviews = parse_check_result(payload)
+        report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
+        text = format_check_report(report)
+        expected = (
+            "10.02.2024 проходящий✅\n"
+            "29.09.2024 не был ⚪️\n"
+            "16.12.2024 не был ⚪️\n"
+            "21.11.2026 не был ⚪️\n"
+            "21.11.2026 гемор 🔴\n\n"
+            "5 проверок всего\n"
+            "1 проходка✅\n"
+            "3 не был ⚪️\n"
+            "1 гемор 🔴\n\n"
+            "Геморы найдены 🔴\n"
+            "21.11.2026 Тушит бычки об женщин"
         )
         self.assertEqual(text, expected)
 
@@ -520,8 +561,9 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         # Result message updated in Telegram & ephemeral context evicted
         self.bot.edit_message_text.assert_awaited_once()
         edited_text = self.bot.edit_message_text.call_args.kwargs["text"]
-        self.assertIn("❌ Не были: 2", edited_text)
-        self.assertIn("✅ Не отмечены: 0", edited_text)
+        self.assertIn("2 проверки всего", edited_text)
+        self.assertIn("2 не был ⚪️", edited_text)
+        self.assertNotIn("не отмечен", edited_text)
         self.assertIn("Статус сохранён в IntimCity", edited_text)
         self.assertIsNone(self.active_checks.get(token))
         self.assertIsNone(await self.state.get_state())

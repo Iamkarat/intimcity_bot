@@ -45,6 +45,16 @@ class ModelReview:
 
 
 @dataclass(frozen=True)
+class DateCheckEntry:
+    date: str
+    not_visited: int = 0
+    passed: int = 0
+    unmarked: int = 0
+    gemor: int = 0
+    virt: int = 0
+
+
+@dataclass(frozen=True)
 class CheckStats:
     total: int
     not_visited: int
@@ -52,6 +62,7 @@ class CheckStats:
     unmarked: int
     gemor: int = 0
     virt: int = 0
+    history: tuple[DateCheckEntry, ...] = ()
 
     @property
     def computed_sum(self) -> int:
@@ -72,7 +83,6 @@ class CheckReport:
 def _classify_status(raw_status: str) -> str:
     """Map an IntimCity status phrase to an internal bucket without guessing."""
     s = re.sub(r"\s+", " ", raw_status.strip().lower()).rstrip(".")
-    # Remove parenthetical qualifiers like "(спорный)" if ever attached inside status text
     s_clean = re.sub(r"\s*\([^)]*\)", "", s).strip()
 
     if s_clean in {"не был", "не были", "не была"}:
@@ -104,17 +114,19 @@ def _classify_status(raw_status: str) -> str:
     )
 
 
-def _plural_raz(count: int) -> str:
+def _plural_ru(count: int, form1: str, form2: str, form5: str) -> str:
     mod100 = count % 100
     mod10 = count % 10
-    if 12 <= mod100 <= 14:
-        return "раз"
-    if mod10 in (2, 3, 4):
-        return "раза"
-    return "раз"
+    if 11 <= mod100 <= 14:
+        return form5
+    if mod10 == 1:
+        return form1
+    if 2 <= mod10 <= 4:
+        return form2
+    return form5
 
 
-def _parse_probivka_row(row_text: str) -> tuple[int, dict[str, int]]:
+def _parse_probivka_row(row_text: str) -> tuple[str, int, dict[str, int]]:
     """Parse a single date line from #tblusersprobivka."""
     normalized = " ".join(row_text.replace("\xa0", " ").split())
     m_date = _DATE_ROW_RE.match(normalized)
@@ -179,7 +191,7 @@ def _parse_probivka_row(row_text: str) -> tuple[int, dict[str, int]]:
         bucket = _classify_status(remainder)
         buckets[bucket] += day_total
 
-    return day_total, buckets
+    return date_str, day_total, buckets
 
 
 def _clean_review_header(raw_header: str) -> tuple[str, str]:
@@ -191,9 +203,18 @@ def _clean_review_header(raw_header: str) -> tuple[str, str]:
         prefix = m.group(1).strip()
         date_str = m.group(2).strip()
 
-    # Normalize standard IntimCity prefixes and fix common site typo "Подозрительнй"
-    prefix = re.sub(r"^Найдена\s+запись\s+о\s+легком\s+геморе\s*:\s*", "Лёгкий гемор: ", prefix, flags=re.IGNORECASE)
-    prefix = re.sub(r"^Найдена\s+запись\s+о\s+реальном\s+геморе\s*:\s*", "Реальный гемор: ", prefix, flags=re.IGNORECASE)
+    prefix = re.sub(
+        r"^Найдена\s+запись\s+о\s+легком\s+геморе\s*:\s*",
+        "Лёгкий гемор: ",
+        prefix,
+        flags=re.IGNORECASE,
+    )
+    prefix = re.sub(
+        r"^Найдена\s+запись\s+о\s+реальном\s+геморе\s*:\s*",
+        "Реальный гемор: ",
+        prefix,
+        flags=re.IGNORECASE,
+    )
     prefix = re.sub(r"^Найдена\s+запись\s*:\s*", "", prefix, flags=re.IGNORECASE)
     prefix = prefix.replace("Подозрительнй", "Подозрительный")
     return date_str, prefix.strip()
@@ -239,12 +260,23 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
         "virt": 0,
     }
     sum_day_totals = 0
+    history_entries: list[DateCheckEntry] = []
 
     for row in probivka_rows:
-        day_total, buckets = _parse_probivka_row(row)
+        date_str, day_total, buckets = _parse_probivka_row(row)
         sum_day_totals += day_total
         for key, value in buckets.items():
             totals[key] += value
+        history_entries.append(
+            DateCheckEntry(
+                date=date_str,
+                not_visited=buckets["not_visited"],
+                passed=buckets["passed"],
+                unmarked=buckets["unmarked"],
+                gemor=buckets["gemor"],
+                virt=buckets["virt"],
+            )
+        )
 
     stats = CheckStats(
         total=declared_total,
@@ -253,6 +285,7 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
         unmarked=totals["unmarked"],
         gemor=totals["gemor"],
         virt=totals["virt"],
+        history=tuple(history_entries),
     )
 
     if sum_day_totals != declared_total or stats.computed_sum != declared_total:
@@ -290,52 +323,71 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
     return stats, reviews
 
 
+def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
+    lines: list[str] = []
+    for entry in history:
+        if entry.passed > 0:
+            prefix = f"{entry.passed} " if entry.passed > 1 else ""
+            lines.append(f"{entry.date} {prefix}проходящий✅")
+        if entry.not_visited > 0:
+            prefix = f"{entry.not_visited} " if entry.not_visited > 1 else ""
+            lines.append(f"{entry.date} {prefix}не был ⚪️")
+        if entry.gemor > 0:
+            prefix = f"{entry.gemor} " if entry.gemor > 1 else ""
+            lines.append(f"{entry.date} {prefix}гемор 🔴")
+        if entry.virt > 0:
+            prefix = f"{entry.virt} " if entry.virt > 1 else ""
+            lines.append(f"{entry.date} {prefix}вирт 💻")
+        if entry.unmarked > 0:
+            prefix = f"{entry.unmarked} " if entry.unmarked > 1 else ""
+            lines.append(f"{entry.date} {prefix}не отмечен ▫️")
+    return lines
+
+
 def format_check_report(
     report: CheckReport,
     applied_status_note: str | None = None,
 ) -> str:
-    """Format parsed CheckReport into the exact requested Telegram response format."""
+    """Format parsed CheckReport in compact date-history + totals + reviews style."""
     stats = report.stats
-    lines: list[str] = [
-        "🔎 Результат проверки",
-        "",
-        f"Ранее проверялся: {stats.total} {_plural_raz(stats.total)}",
-        "",
-        f"❌ Не были: {stats.not_visited}",
-        "",
-        f"❌✅ Проходящие: {stats.passed}",
-        "",
-        f"✅ Не отмечены: {stats.unmarked}",
+    sections: list[str] = []
+
+    history_lines = _format_history_lines(stats.history)
+    if history_lines:
+        sections.append("\n".join(history_lines))
+
+    total_word = _plural_ru(stats.total, "проверка", "проверки", "проверок")
+    passed_word = _plural_ru(stats.passed, "проходка", "проходки", "проходок")
+    summary_lines: list[str] = [
+        f"{stats.total} {total_word} всего",
+        f"{stats.passed} {passed_word}✅",
+        f"{stats.not_visited} не был ⚪️",
     ]
-
+    if stats.unmarked > 0:
+        unmarked_word = _plural_ru(stats.unmarked, "не отмечен", "не отмечены", "не отмечены")
+        summary_lines.append(f"{stats.unmarked} {unmarked_word} ▫️")
     if stats.gemor > 0:
-        lines.extend(["", f"🔴 Геморы: {stats.gemor}"])
+        gemor_word = _plural_ru(stats.gemor, "гемор", "гемора", "геморов")
+        summary_lines.append(f"{stats.gemor} {gemor_word} 🔴")
     if stats.virt > 0:
-        lines.extend(["", f"💻 Вирт: {stats.virt}"])
-
-    lines.extend(["", "❗ Отзывы моделей", ""])
+        summary_lines.append(f"{stats.virt} вирт 💻")
+    sections.append("\n".join(summary_lines))
 
     if not report.reviews:
-        lines.append("Отзывов нет.")
+        sections.append("Геморы не найдены")
     else:
-        review_blocks: list[str] = []
+        review_lines: list[str] = ["Геморы найдены 🔴"]
         for rev in report.reviews:
-            header_parts: list[str] = []
             if rev.date:
-                header_parts.append(rev.date)
-            if rev.category:
-                header_parts.append(f"({rev.category})" if rev.date else rev.category)
-            title = " ".join(header_parts)
-            if title:
-                review_blocks.append(f"{title}\n{rev.text}")
+                review_lines.append(f"{rev.date} {rev.text}")
             else:
-                review_blocks.append(rev.text)
-        lines.append("\n\n".join(review_blocks))
+                review_lines.append(rev.text)
+        sections.append("\n".join(review_lines))
 
     if applied_status_note:
-        lines.extend(["", applied_status_note])
+        sections.append(applied_status_note)
 
-    return "\n".join(lines).strip()
+    return "\n\n".join(sections).strip()
 
 
 def split_telegram_messages(
