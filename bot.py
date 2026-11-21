@@ -81,6 +81,7 @@ class ActiveCheckContext:
     chat_id: int
     result_message_id: int
     report: CheckReport
+    before_ids: set[str] | None = None
     is_multipart: bool = False
     saved: bool = False
     saving: bool = False
@@ -342,6 +343,7 @@ async def _execute_check(
         chat_id=status_msg.chat.id,
         result_message_id=status_msg.message_id,
         report=report,
+        before_ids=before_ids,
         is_multipart=len(chunks) > 1,
     )
     token = active_checks.put(ctx)
@@ -452,6 +454,7 @@ async def handle_telegram_id_input(
 async def cb_select_status(
     callback: CallbackQuery,
     state: FSMContext,
+    intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
 ) -> None:
     parts = (callback.data or "").split(":", 2)
@@ -490,6 +493,24 @@ async def cb_select_status(
 
     if ctx.resolve_task is not None and not ctx.resolve_task.done():
         await ctx.resolve_task
+
+    # If background resolution missed the row due to a page reload race, retry once with a fresh reload
+    if not ctx.report.record_id and ctx.before_ids is not None:
+        record_id, record_ambiguous, searchn_url = await intimcity.resolve_record_id(
+            check_type=CheckType(ctx.report.check_type),
+            query_value=ctx.report.query,
+            before_ids=ctx.before_ids,
+            force_reload=True,
+        )
+        ctx.report = CheckReport(
+            check_type=ctx.report.check_type,
+            query=ctx.report.query,
+            stats=ctx.report.stats,
+            reviews=ctx.report.reviews,
+            record_id=record_id,
+            record_ambiguous=record_ambiguous,
+            searchn_url=searchn_url,
+        )
 
     if not ctx.report.record_id:
         await callback.answer(

@@ -406,8 +406,46 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb.message = MagicMock()
         cb.message.answer = AsyncMock()
 
-        await bot_module.cb_select_status(cb, self.state, self.active_checks)
+        await bot_module.cb_select_status(cb, self.state, self.intimcity, self.active_checks)
         self.assertEqual(ctx.report.record_id, "99901")
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
+
+    async def test_select_status_retries_with_force_reload_if_background_missed(self) -> None:
+        report = CheckReport(
+            check_type="telegram",
+            query="8612115749",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id=None,
+            record_ambiguous=True,
+        )
+        ctx = bot_module.ActiveCheckContext(
+            user_id=111111,
+            chat_id=100,
+            result_message_id=781,
+            report=report,
+            before_ids={"16701614"},
+        )
+        token = self.active_checks.put(ctx)
+        self.intimcity.resolve_record_id = AsyncMock(
+            return_value=("16711611", False, "/blacklist/searchn?telegram_userid=8612115749&nph=ok")
+        )
+
+        cb = MagicMock()
+        cb.data = f"st:nebil:{token}"
+        cb.from_user = SimpleNamespace(id=111111)
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.answer = AsyncMock()
+
+        await bot_module.cb_select_status(cb, self.state, self.intimcity, self.active_checks)
+        self.intimcity.resolve_record_id.assert_awaited_once_with(
+            check_type=CheckType.TELEGRAM,
+            query_value="8612115749",
+            before_ids={"16701614"},
+            force_reload=True,
+        )
+        self.assertEqual(ctx.report.record_id, "16711611")
         self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
     async def test_status_flow_nebil_with_comment_and_save(self) -> None:
@@ -446,7 +484,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb1.answer = AsyncMock()
         cb1.message = MagicMock()
         cb1.message.answer = AsyncMock()
-        await bot_module.cb_select_status(cb1, self.state, self.active_checks)
+        await bot_module.cb_select_status(cb1, self.state, self.intimcity, self.active_checks)
         self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
         # Step 2: Enter comment -> preview shown
@@ -509,7 +547,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb_gemor.answer = AsyncMock()
         cb_gemor.message = MagicMock()
         cb_gemor.message.answer = AsyncMock()
-        await bot_module.cb_select_status(cb_gemor, self.state, self.active_checks)
+        await bot_module.cb_select_status(cb_gemor, self.state, self.intimcity, self.active_checks)
 
         cb_skip = MagicMock()
         cb_skip.data = "st_act:skip"
@@ -551,7 +589,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb.answer = AsyncMock()
         cb.message = MagicMock()
         cb.message.answer = AsyncMock()
-        await bot_module.cb_select_status(cb, self.state, self.active_checks)
+        await bot_module.cb_select_status(cb, self.state, self.intimcity, self.active_checks)
         cb.answer.assert_awaited_once()
         self.assertTrue(cb.answer.call_args.kwargs.get("show_alert"))
         self.assertIsNone(await self.state.get_state())

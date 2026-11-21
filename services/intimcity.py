@@ -826,6 +826,7 @@ class IntimCityService:
         check_type: CheckType,
         query_value: str,
         before_ids: set[str],
+        force_reload: bool = False,
     ) -> tuple[str | None, bool, str | None]:
         """Resolve the newly created unmarked row ID on /blacklist/probiv after a check."""
         async with self._lock:
@@ -837,20 +838,16 @@ class IntimCityService:
                     and "auth=none" not in (page.url or "").lower()
                 )
 
-                # Wait briefly for IntimCity's native 1s post-submit reload before falling back to goto
-                need_goto = not on_probiv
-                if on_probiv:
+                need_goto = force_reload or not on_probiv
+                if not need_goto:
                     try:
                         await page.wait_for_function(
                             "() => !window.__probivReloadMarker && !!document.getElementById('probivTable')",
                             timeout=4500,
                         )
-                    except PlaywrightTimeoutError:
+                    except (PlaywrightTimeoutError, PlaywrightError):
+                        # Native reload either didn't fire yet or destroyed execution context mid-wait
                         need_goto = True
-                    except PlaywrightError:
-                        # Navigation context destroyed means native reload happened; wait for DOM
-                        await page.wait_for_load_state("domcontentloaded")
-                        await self._wait_for_meta_refresh(page)
 
                 if need_goto:
                     await self._open_target_page_locked(page)
@@ -859,12 +856,27 @@ class IntimCityService:
                     await self._perform_login_locked(page)
 
                 after_rows = await self._read_probiv_table_rows_locked(page)
-                return select_unambiguous_record(
+                record_id, ambiguous, searchn_url = select_unambiguous_record(
                     check_type=check_type,
                     query_value=query_value,
                     before_ids=before_ids,
                     after_rows=after_rows,
                 )
+
+                # If native reload returned stale DOM before the server persisted the row, reload once cleanly
+                if record_id is None and not need_goto:
+                    await self._open_target_page_locked(page)
+                    if await self._is_login_required(page):
+                        await self._perform_login_locked(page)
+                    after_rows = await self._read_probiv_table_rows_locked(page)
+                    record_id, ambiguous, searchn_url = select_unambiguous_record(
+                        check_type=check_type,
+                        query_value=query_value,
+                        before_ids=before_ids,
+                        after_rows=after_rows,
+                    )
+
+                return record_id, ambiguous, searchn_url
             except PlaywrightError:
                 logger.warning("Could not refresh #probivTable to identify record_id.")
                 return None, True, None
