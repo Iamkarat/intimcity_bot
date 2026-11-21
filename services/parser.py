@@ -329,8 +329,9 @@ def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
         if entry.passed > 0:
             prefix = f"{entry.passed} " if entry.passed > 1 else ""
             lines.append(f"{entry.date} {prefix}проходящий✅")
-        if entry.not_visited > 0:
-            prefix = f"{entry.not_visited} " if entry.not_visited > 1 else ""
+        combined_not_visited = entry.not_visited + entry.unmarked
+        if combined_not_visited > 0:
+            prefix = f"{combined_not_visited} " if combined_not_visited > 1 else ""
             lines.append(f"{entry.date} {prefix}не был ⚪️")
         if entry.gemor > 0:
             prefix = f"{entry.gemor} " if entry.gemor > 1 else ""
@@ -338,9 +339,6 @@ def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
         if entry.virt > 0:
             prefix = f"{entry.virt} " if entry.virt > 1 else ""
             lines.append(f"{entry.date} {prefix}вирт 💻")
-        if entry.unmarked > 0:
-            prefix = f"{entry.unmarked} " if entry.unmarked > 1 else ""
-            lines.append(f"{entry.date} {prefix}не отмечен ▫️")
     return lines
 
 
@@ -358,14 +356,12 @@ def format_check_report(
 
     total_word = _plural_ru(stats.total, "проверка", "проверки", "проверок")
     passed_word = _plural_ru(stats.passed, "проходка", "проходки", "проходок")
+    total_not_visited = stats.not_visited + stats.unmarked
     summary_lines: list[str] = [
         f"{stats.total} {total_word} всего",
         f"{stats.passed} {passed_word}✅",
-        f"{stats.not_visited} не был ⚪️",
+        f"{total_not_visited} не был ⚪️",
     ]
-    if stats.unmarked > 0:
-        unmarked_word = _plural_ru(stats.unmarked, "не отмечен", "не отмечены", "не отмечены")
-        summary_lines.append(f"{stats.unmarked} {unmarked_word} ▫️")
     if stats.gemor > 0:
         gemor_word = _plural_ru(stats.gemor, "гемор", "гемора", "геморов")
         summary_lines.append(f"{stats.gemor} {gemor_word} 🔴")
