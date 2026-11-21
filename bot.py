@@ -403,7 +403,10 @@ async def cb_check_telegram(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(CheckStates.waiting_telegram_id)
     await callback.answer()
     if callback.message:
-        await callback.message.answer("Введите числовой Telegram ID:")
+        await callback.message.answer(
+            "Введите числовой Telegram ID:\n\n"
+            "Узнать Telegram ID можно через @username_to_id_bot"
+        )
 
 
 @router.message(CheckStates.waiting_phone)
@@ -436,7 +439,8 @@ async def handle_telegram_id_input(
     if telegram_id is None:
         await message.answer(
             "Некорректный Telegram ID.\n"
-            "Введите числовой Telegram ID (только цифры):"
+            "Введите числовой Telegram ID (только цифры):\n\n"
+            "Узнать Telegram ID можно через @username_to_id_bot"
         )
         return
     await _execute_check(
