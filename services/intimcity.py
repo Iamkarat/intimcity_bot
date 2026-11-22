@@ -268,6 +268,7 @@ class IntimCityService:
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
+        self._stage = ""
 
     async def start(self) -> None:
         async with self._lock:
@@ -886,14 +887,21 @@ class IntimCityService:
                 except StatsDiscrepancyError as exc:
                     raise IntimCityError(str(exc)) from exc
                 except PlaywrightTimeoutError as exc:
+                    stage = self._stage or "неизвестно"
+                    page_url = self._page.url if self._page is not None else ""
+                    logger.warning(
+                        "IntimCity check timed out at stage %r (url=%s, attempt=%d): %s",
+                        stage,
+                        page_url,
+                        attempt + 1,
+                        exc,
+                    )
                     await self._close_browser_locked()
                     if attempt == 1:
                         raise IntimCityTimeoutError(
-                            "Сайт IntimCity не ответил в установленный таймаут."
+                            f"Сайт IntimCity не ответил в установленный таймаут.\n"
+                            f"Этап: {stage}"
                         ) from exc
-                    logger.warning(
-                        "IntimCity check timed out; restarting browser and retrying once."
-                    )
                 except PlaywrightError as exc:
                     await self._close_browser_locked()
                     if attempt == 1:
@@ -971,9 +979,11 @@ class IntimCityService:
         query_value: str,
         force_reload: bool = False,
     ) -> tuple[CheckReport, set[str]]:
+        self._stage = "запуск браузера"
         page = await self._ensure_browser_locked()
 
         if force_reload or not await self._is_probiv_page_ready_locked(page, field):
+            self._stage = "открытие страницы пробивки"
             await self._open_target_page_locked(page)
             if await self._has_manual_challenge(page):
                 raise ManualVerificationRequiredError(
@@ -981,10 +991,12 @@ class IntimCityService:
                     "Требуется ручное прохождение."
                 )
             if await self._is_login_required(page):
+                self._stage = "вход в личный кабинет"
                 await self._perform_login_locked(page)
         else:
             await self._dismiss_modals(page)
 
+        self._stage = "форма проверки"
         before_rows = await self._read_probiv_table_rows_locked(page)
         before_ids = {r["id"] for r in before_rows}
 
@@ -1011,6 +1023,7 @@ class IntimCityService:
 
         page.on("dialog", _on_dialog)
         result_page: Page | None = None
+        self._stage = "открытие окна результата"
         try:
             popup_task = asyncio.create_task(
                 page.wait_for_event("popup", timeout=self._settings.request_timeout_ms)
@@ -1031,6 +1044,7 @@ class IntimCityService:
         finally:
             page.remove_listener("dialog", _on_dialog)
 
+        self._stage = "загрузка результата"
         try:
             await result_page.wait_for_load_state(
                 "domcontentloaded",
@@ -1048,6 +1062,7 @@ class IntimCityService:
                     "Сессия IntimCity истекла во время выполнения запроса."
                 )
 
+            self._stage = "ожидание данных результата"
             payload = await self._wait_and_extract_searchn_payload(result_page)
             stats, reviews = parse_check_result(payload)
         finally:
