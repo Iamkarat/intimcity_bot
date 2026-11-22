@@ -44,6 +44,7 @@ from services.parser import (
     format_check_report,
     split_telegram_messages,
 )
+from services.telegram_lookup import SOURCE_BOT, TelegramLookup
 from states import CheckStates
 
 logging.basicConfig(
@@ -86,6 +87,7 @@ class ActiveCheckContext:
     saved: bool = False
     saving: bool = False
     resolve_task: asyncio.Task[None] | None = None
+    telegram_lookup_text: str | None = None
 
 
 class ActiveCheckStore:
@@ -308,12 +310,28 @@ async def _execute_check(
     active_checks: ActiveCheckStore,
     check_type: CheckType,
     query: str,
+    telegram_lookup: TelegramLookup | None = None,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
+    lookup_text = None
     try:
-        report, before_ids = await intimcity.check_fast(check_type, query)
+        if telegram_lookup is None:
+            report, before_ids = await intimcity.check_fast(check_type, query)
+        else:
+            city_result, lookup_text = await asyncio.gather(
+                intimcity.check_fast(check_type, query),
+                telegram_lookup.check(query),
+                return_exceptions=True,
+            )
+            if isinstance(lookup_text, asyncio.CancelledError):
+                raise lookup_text
+            if isinstance(lookup_text, Exception):
+                lookup_text = "Второй источник сейчас недоступен."
+            if isinstance(city_result, BaseException):
+                raise city_result
+            report, before_ids = city_result
         formatted = format_check_report(report)
     except (
         ManualVerificationRequiredError,
@@ -321,33 +339,38 @@ async def _execute_check(
         IntimCityAuthError,
         IntimCityError,
     ) as exc:
-        await status_msg.edit_text(
-            format_error_response(str(exc)),
-            reply_markup=result_keyboard(check_type.value, can_mark=False),
-        )
-        return
+        formatted = format_error_response(str(exc))
+        report = None
     except Exception:
         logger.exception("Unexpected error during check execution.")
+        formatted = format_error_response(
+            "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
+        )
+        report = None
+
+    if lookup_text is not None:
+        formatted = f"IntimCity\n{formatted}\n\n{SOURCE_BOT}\n{lookup_text}"
+    if report is None and lookup_text is None:
         await status_msg.edit_text(
-            format_error_response(
-                "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
-            ),
-            reply_markup=result_keyboard(check_type.value, can_mark=False),
+            formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
         return
 
     chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
-    user_id = message.from_user.id if message.from_user else 0
-    ctx = ActiveCheckContext(
-        user_id=user_id,
-        chat_id=status_msg.chat.id,
-        result_message_id=status_msg.message_id,
-        report=report,
-        before_ids=before_ids,
-        is_multipart=len(chunks) > 1,
-    )
-    token = active_checks.put(ctx)
-    markup = result_keyboard(check_type.value, token=token, can_mark=True)
+    ctx = None
+    markup = result_keyboard(check_type.value, can_mark=False)
+    if report is not None:
+        ctx = ActiveCheckContext(
+            user_id=message.from_user.id if message.from_user else 0,
+            chat_id=status_msg.chat.id,
+            result_message_id=status_msg.message_id,
+            report=report,
+            before_ids=before_ids,
+            is_multipart=len(chunks) > 1,
+            telegram_lookup_text=lookup_text,
+        )
+        token = active_checks.put(ctx)
+        markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
         await status_msg.edit_text(chunks[0], reply_markup=markup)
@@ -360,12 +383,14 @@ async def _execute_check(
                 chunk,
                 reply_markup=markup if is_last else None,
             )
-        ctx.result_message_id = last_msg.message_id
+        if ctx is not None:
+            ctx.result_message_id = last_msg.message_id
 
     # Resolve record_id in background after user already received the result
-    ctx.resolve_task = asyncio.create_task(
-        _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
-    )
+    if ctx is not None:
+        ctx.resolve_task = asyncio.create_task(
+            _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
+        )
 
 
 @router.message(CommandStart())
@@ -417,6 +442,7 @@ async def handle_phone_input(
     state: FSMContext,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
+    telegram_lookup: TelegramLookup | None = None,
 ) -> None:
     phone = validate_phone(message.text or "")
     if phone is None:
@@ -426,7 +452,7 @@ async def handle_phone_input(
         )
         return
     await _execute_check(
-        message, state, intimcity, active_checks, CheckType.PHONE, phone
+        message, state, intimcity, active_checks, CheckType.PHONE, phone, telegram_lookup
     )
 
 
@@ -722,6 +748,8 @@ async def cb_confirm_save_status(
 
     final_report = updated_report or ctx.report
     updated_text = format_check_report(final_report, applied_status_note=status_note)
+    if ctx.telegram_lookup_text is not None:
+        updated_text = f"IntimCity\n{updated_text}\n\n{SOURCE_BOT}\n{ctx.telegram_lookup_text}"
     updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
     final_markup = result_keyboard(check_type.value, can_mark=False)
 
@@ -797,6 +825,8 @@ async def run_bot(settings: Settings) -> None:
         access_answer=settings.access_answer,
         settings=settings,
     )
+    telegram_lookup = TelegramLookup(bot)
+    dp.message.outer_middleware(telegram_lookup)
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)
@@ -806,6 +836,7 @@ async def run_bot(settings: Settings) -> None:
     dp["intimcity"] = intimcity
     dp["active_checks"] = active_checks
     dp["settings"] = settings
+    dp["telegram_lookup"] = telegram_lookup
 
     warmup_task: asyncio.Task[None] | None = None
 
