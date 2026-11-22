@@ -17,6 +17,7 @@ from services.intimcity import (
     CheckType,
     IntimCityError,
     IntimCityService,
+    IntimCityTimeoutError,
     RecordStatus,
     normalize_contact_for_match,
     sanitize_site_comment,
@@ -292,6 +293,80 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         ]
         rid, amb, _ = select_unambiguous_record(
             CheckType.PHONE, "+79991112233", before_ids, after_rows
+        )
+        self.assertIsNone(rid)
+        self.assertTrue(amb)
+
+    def test_duplicate_records_pick_today_row(self) -> None:
+        before_ids = {"16698308", "16724853"}
+        after_rows = [
+            {
+                "id": "16698308",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "/blacklist/searchn?tel=%2B79999841414&nph=old",
+                "dateText": "20.11 в 02:40",
+            },
+            {
+                "id": "16724853",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "/blacklist/searchn?tel=%2B79999841414&nph=today",
+                "dateText": "Сегодня в 11:13",
+            },
+        ]
+        rid, amb, url = select_unambiguous_record(
+            CheckType.PHONE, "+79999841414", before_ids, after_rows
+        )
+        self.assertEqual(rid, "16724853")
+        self.assertFalse(amb)
+        self.assertEqual(url, "/blacklist/searchn?tel=%2B79999841414&nph=today")
+
+    def test_duplicate_today_records_pick_highest_id(self) -> None:
+        before_ids = {"16724001", "16724999"}
+        after_rows = [
+            {
+                "id": "16724001",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "/blacklist/searchn?tel=%2B79999841414&nph=early",
+                "dateText": "Сегодня в 09:10",
+            },
+            {
+                "id": "16724999",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "/blacklist/searchn?tel=%2B79999841414&nph=latest",
+                "dateText": "Сегодня в 11:13",
+            },
+        ]
+        rid, amb, url = select_unambiguous_record(
+            CheckType.PHONE, "+79999841414", before_ids, after_rows
+        )
+        self.assertEqual(rid, "16724999")
+        self.assertFalse(amb)
+        self.assertEqual(url, "/blacklist/searchn?tel=%2B79999841414&nph=latest")
+
+    def test_duplicate_past_only_records_still_refused(self) -> None:
+        before_ids = {"16698308", "16713735"}
+        after_rows = [
+            {
+                "id": "16698308",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "",
+                "dateText": "20.11 в 02:40",
+            },
+            {
+                "id": "16713735",
+                "dataType": "phone",
+                "contactText": "+7 (999) 984-14-14",
+                "href": "",
+                "dateText": "Вчера в 12:36",
+            },
+        ]
+        rid, amb, _ = select_unambiguous_record(
+            CheckType.PHONE, "+79999841414", before_ids, after_rows
         )
         self.assertIsNone(rid)
         self.assertTrue(amb)
@@ -653,6 +728,43 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                     status=RecordStatus.GEMOR,
                     comment="   ",
                 )
+
+    async def test_check_fast_retries_once_on_timeout(self) -> None:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = IntimCityService(_make_settings(Path(tmpdir) / "welcome.jpg"))
+            expected_report = CheckReport(
+                check_type="phone",
+                query="+79091573940",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+            )
+            calls: list[bool] = []
+
+            async def fake_run_once(*, check_type, field, query_value, force_reload=False):
+                calls.append(force_reload)
+                if len(calls) == 1:
+                    raise PlaywrightTimeoutError("Timed out waiting for popup")
+                return expected_report, {"16713735"}
+
+            svc._run_check_once_locked = AsyncMock(side_effect=fake_run_once)
+            svc._close_browser_locked = AsyncMock()
+
+            report, before_ids = await svc.check_fast(CheckType.PHONE, "+79091573940")
+            self.assertEqual(report, expected_report)
+            self.assertEqual(before_ids, {"16713735"})
+            self.assertEqual(calls, [False, True])
+            svc._close_browser_locked.assert_awaited_once()
+
+            # Two consecutive timeouts should raise IntimCityTimeoutError
+            svc._run_check_once_locked = AsyncMock(
+                side_effect=PlaywrightTimeoutError("Timed out twice")
+            )
+            svc._close_browser_locked = AsyncMock()
+            with self.assertRaises(IntimCityTimeoutError):
+                await svc.check_fast(CheckType.PHONE, "+79091573940")
+            self.assertEqual(svc._close_browser_locked.await_count, 2)
 
 
 if __name__ == "__main__":

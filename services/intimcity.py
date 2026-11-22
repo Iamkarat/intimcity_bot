@@ -187,6 +187,22 @@ def normalize_contact_for_match(check_type: CheckType, value: str) -> str:
     return digits
 
 
+def _is_today_date_text(date_text: str) -> bool:
+    """Return True when #probivTable row timestamp indicates a check made today."""
+    return "сегодня" in (date_text or "").strip().lower()
+
+
+def _pick_latest_row(rows: list[dict[str, str]]) -> dict[str, str]:
+    """Select the newest row by highest numeric ID (falling back to table order)."""
+    def _sort_key(item: tuple[int, dict[str, str]]) -> tuple[int, int]:
+        idx, row = item
+        rid = str(row.get("id") or "").strip()
+        return (int(rid) if rid.isdigit() else -1, idx)
+
+    _, chosen = max(enumerate(rows), key=_sort_key)
+    return chosen
+
+
 def select_unambiguous_record(
     check_type: CheckType,
     query_value: str,
@@ -227,6 +243,16 @@ def select_unambiguous_record(
     if len(new_matching) == 0 and len(matching) == 1:
         chosen = matching[0]
         return chosen["id"], False, chosen.get("href") or None
+
+    # Repeated same-day checks on IntimCity reuse today's unmarked row rather than creating a new one.
+    # If older unmarked rows from previous days also exist, pick the latest row marked "Сегодня".
+    if len(new_matching) == 0 and len(matching) > 1:
+        today_matching = [
+            r for r in matching if _is_today_date_text(r.get("dateText", ""))
+        ]
+        if today_matching:
+            chosen = _pick_latest_row(today_matching)
+            return chosen["id"], False, chosen.get("href") or None
 
     return None, True, None
 
@@ -408,7 +434,19 @@ class IntimCityService:
             await page.wait_for_load_state("domcontentloaded")
 
     async def _open_target_page_locked(self, page: Page) -> None:
-        await page.goto(self._settings.intimcity_url, wait_until="domcontentloaded")
+        for attempt in range(2):
+            try:
+                await page.goto(self._settings.intimcity_url, wait_until="domcontentloaded")
+                break
+            except PlaywrightError as exc:
+                if attempt == 0 and "interrupted by another navigation" in str(exc).lower():
+                    logger.info("Target navigation interrupted by post-login redirect; retrying once.")
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    except PlaywrightError:
+                        pass
+                    continue
+                raise
         await self._wait_for_meta_refresh(page)
         await self._dismiss_modals(page)
 
@@ -426,10 +464,39 @@ class IntimCityService:
         password_input = page.locator(ADMIN_LOGIN_PASS).first
         submit_btn = page.locator(ADMIN_LOGIN_SUBMIT).first
 
-        if not await login_input.is_visible(timeout=3000):
-            raise IntimCityAuthError(
-                "Форма входа в личный кабинет не найдена на странице."
+        login_visible = False
+        try:
+            await login_input.wait_for(state="visible", timeout=3000)
+            login_visible = True
+        except PlaywrightTimeoutError:
+            login_visible = False
+
+        if not login_visible:
+            # Fallback: stale cookies on auth.intim-city.lol prevent redirect to /admin.php.
+            # Clear expired cookies and re-open /admin.php so the site redirects cleanly to the login form.
+            if self._context is not None:
+                await self._context.clear_cookies()
+            parsed = urlparse(self._settings.intimcity_url)
+            admin_url = f"{parsed.scheme}://{parsed.netloc}/admin.php"
+            logger.info(
+                "Admin login form not visible on %s; cleared cookies and navigating to %s",
+                page.url,
+                admin_url,
             )
+            await page.goto(admin_url, wait_until="domcontentloaded")
+            await self._wait_for_meta_refresh(page)
+            await self._dismiss_modals(page)
+            if await self._has_manual_challenge(page):
+                raise ManualVerificationRequiredError(
+                    "Сайт запросил CAPTCHA или дополнительное подтверждение. "
+                    "Пройдите проверку вручную в браузере."
+                )
+            try:
+                await login_input.wait_for(state="visible", timeout=10000)
+            except PlaywrightTimeoutError as exc:
+                raise IntimCityAuthError(
+                    "Форма входа в личный кабинет не найдена на странице."
+                ) from exc
 
         await login_input.fill(self._settings.intimcity_login)
         await password_input.fill(self._settings.intimcity_password)
@@ -587,11 +654,22 @@ class IntimCityService:
                     const tr = document.getElementById('rowProbiv' + id) || cb.closest('tr');
                     const span = document.getElementById('rowProbivText' + id);
                     const link = tr ? tr.querySelector('a[href*="/blacklist/searchn"]') : null;
+                    let dateText = '';
+                    if (tr) {
+                        for (const td of tr.querySelectorAll('td')) {
+                            const txt = (td.innerText || '').trim();
+                            if (/^(?:сегодня|вчера|\\d{2}\\.\\d{2})(?:\\s|$)/i.test(txt)) {
+                                dateText = txt;
+                                break;
+                            }
+                        }
+                    }
                     rows.push({
                         id,
                         dataType: String(cb.getAttribute('data-type') || '').trim(),
                         contactText: span ? (span.innerText || '').trim() : (link ? (link.innerText || '').trim() : ''),
                         href: link ? link.href : '',
+                        dateText,
                     });
                 }
                 return rows;
@@ -808,9 +886,14 @@ class IntimCityService:
                 except StatsDiscrepancyError as exc:
                     raise IntimCityError(str(exc)) from exc
                 except PlaywrightTimeoutError as exc:
-                    raise IntimCityTimeoutError(
-                        "Сайт IntimCity не ответил в установленный таймаут."
-                    ) from exc
+                    await self._close_browser_locked()
+                    if attempt == 1:
+                        raise IntimCityTimeoutError(
+                            "Сайт IntimCity не ответил в установленный таймаут."
+                        ) from exc
+                    logger.warning(
+                        "IntimCity check timed out; restarting browser and retrying once."
+                    )
                 except PlaywrightError as exc:
                     await self._close_browser_locked()
                     if attempt == 1:

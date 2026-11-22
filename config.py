@@ -100,8 +100,8 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
     load_dotenv(dotenv_path=env_path, override=False)
 
     session_dir = _resolve_session_dir()
-    timeout_raw = os.getenv("INTIMCITY_TIMEOUT_MS", "25000").strip()
-    timeout_ms = int(timeout_raw) if timeout_raw.isdigit() else 25000
+    timeout_raw = os.getenv("INTIMCITY_TIMEOUT_MS", "40000").strip()
+    timeout_ms = int(timeout_raw) if timeout_raw.isdigit() else 40000
 
     return Settings(
         bot_token=os.getenv("BOT_TOKEN", "").strip(),
