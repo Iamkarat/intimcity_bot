@@ -386,7 +386,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         texts = [btn.text for row in kb.inline_keyboard for btn in row]
         callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
         urls = [btn.url for row in kb.inline_keyboard for btn in row]
-        self.assertEqual(texts, ["📞 Телефон", "✈️ Telegram ID", "🤖 Второй бот"])
+        self.assertEqual(texts, ["📞 Телефон", "✈️ Telegram ID", "President Probiv"])
         self.assertEqual(callbacks, ["check:phone", "check:telegram", None])
         self.assertEqual(urls, [None, None, "https://t.me/Presidentprobiv_bot"])
         self.assertEqual([t.value for t in CheckType], ["phone", "telegram"])

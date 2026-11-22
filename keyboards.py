@@ -10,7 +10,7 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="✈️ Telegram ID", callback_data="check:telegram")],
             [
                 InlineKeyboardButton(
-                    text="🤖 Второй бот",
+                    text="President Probiv",
                     url="https://t.me/Presidentprobiv_bot",
                 )
             ],
