@@ -16,7 +16,7 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
         result = await lookup.check("+79991234567")
 
         self.assertEqual(result, "Найдена запись")
-        requester.assert_awaited_once_with("secret-token", "+79991234567")
+        requester.assert_awaited_once_with("secret-token", "79991234567")
 
     async def test_missing_token_does_not_call_api(self) -> None:
         requester = AsyncMock()

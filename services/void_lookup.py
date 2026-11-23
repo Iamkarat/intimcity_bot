@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -48,8 +49,9 @@ class VoidLookup:
     async def check(self, phone: str) -> str:
         if not self._token:
             return "API второго источника не настроен."
+        api_phone = re.sub(r"\D", "", phone)
         try:
-            status, payload = await self._requester(self._token, phone)
+            status, payload = await self._requester(self._token, api_phone)
         except asyncio.TimeoutError:
             logger.warning("VOID API phone lookup timed out.")
             return "Второй источник не завершил поиск вовремя."
