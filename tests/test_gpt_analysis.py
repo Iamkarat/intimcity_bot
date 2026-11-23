@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import unittest
 from datetime import date, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from services.custom_emoji import emoji_html, load_custom_emoji_ids
 from services.gpt_analysis import GPTAnalyzer, build_rating
 from services.parser import (
     CheckReport,
@@ -66,7 +68,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
 
         self.assertIsNotNone(result)
-        self.assertIn("📑 <b>Основные данные</b>", result)
+        self.assertIn("📄 <b>Основные данные</b>", result)
         self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
         self.assertIn("🏦 <b>Банк:</b>", result)
         self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
@@ -170,6 +172,31 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"<b>Возраст:</b> {expected_age}", result)
         self.assertIn("<b>Страна:</b> Россия", result)
         self.assertIn("Обухов Владимир Александрович, Владимир Обухов", result)
+
+    async def test_custom_emoji_ids_are_loaded_and_used(self) -> None:
+        sticker = SimpleNamespace(
+            emoji="📄",
+            custom_emoji_id="5368324170671202286",
+        )
+        bot = SimpleNamespace(
+            get_sticker_set=AsyncMock(
+                return_value=SimpleNamespace(stickers=[sticker])
+            )
+        )
+
+        custom_ids = await load_custom_emoji_ids(bot)
+        analyzer = GPTAnalyzer("secret", requester=AsyncMock(return_value=_evidence()))
+        analyzer.set_custom_emoji_ids(custom_ids)
+        result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
+
+        self.assertIn(
+            '<tg-emoji emoji-id="5368324170671202286">📄</tg-emoji>',
+            result,
+        )
+        self.assertEqual(
+            emoji_html("main", {}),
+            "📄",
+        )
 
 
 if __name__ == "__main__":

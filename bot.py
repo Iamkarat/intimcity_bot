@@ -39,6 +39,7 @@ from services.intimcity import (
     RecordStatus,
     sanitize_site_comment,
 )
+from services.custom_emoji import load_custom_emoji_ids
 from services.gpt_analysis import GPTAnalyzer
 from services.parser import (
     CheckReport,
@@ -911,6 +912,7 @@ async def run_bot(settings: Settings) -> None:
 
     async def on_startup() -> None:
         nonlocal warmup_task
+        gpt_analyzer.set_custom_emoji_ids(await load_custom_emoji_ids(bot))
         warmup_task = asyncio.create_task(_warmup_intimcity())
 
     async def on_shutdown() -> None:

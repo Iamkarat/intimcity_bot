@@ -10,6 +10,7 @@ from typing import Any
 
 import aiohttp
 
+from services.custom_emoji import emoji_html
 from services.parser import CheckReport
 
 API_URL = "https://api.openai.com/v1/chat/completions"
@@ -242,7 +243,11 @@ def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]
     return enriched
 
 
-def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
+def build_rating(
+    report: CheckReport,
+    evidence: dict[str, Any],
+    custom_emoji_ids: dict[str, str] | None = None,
+) -> str:
     recent, older = _passage_periods(report)
     criteria: list[Criterion] = [
         Criterion(
@@ -344,7 +349,7 @@ def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
     document_keys = {value.casefold() for value in documents}
 
     lines = [
-        "📑 <b>Основные данные</b>",
+        f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
         "<blockquote>"
         f"<b>Телефон:</b> {esc(report.query)}\n"
         f"<b>Страна:</b> {esc(country)}\n\n"
@@ -352,17 +357,21 @@ def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
         f"<b>Возраст:</b> {esc(age_text)}"
         "</blockquote>",
         "",
-        "🏦 <b>Банк:</b>",
+        f"{emoji_html('bank', custom_emoji_ids)} <b>Банк:</b>",
         f"<blockquote>{esc(bank_text)}</blockquote>",
         "",
-        "🌐 <b>Контакты:</b>",
+        f"{emoji_html('contacts', custom_emoji_ids)} <b>Контакты:</b>",
         f"<blockquote>{esc(contacts_text)}</blockquote>",
         "",
-        f"🆔 <b>ИНН:</b> {'✅' if 'инн' in document_keys else '❌'}",
-        f"🛂 <b>Паспорт:</b> {'✅' if 'паспорт' in document_keys else '❌'}",
-        f"🏛 <b>Госуслуги:</b> {'✅' if 'госуслуги' in document_keys else '❌'}",
+        f"{emoji_html('inn', custom_emoji_ids)} <b>ИНН:</b> "
+        f"{'✅' if 'инн' in document_keys else '❌'}",
+        f"{emoji_html('passport', custom_emoji_ids)} <b>Паспорт:</b> "
+        f"{'✅' if 'паспорт' in document_keys else '❌'}",
+        f"{emoji_html('gosuslugi', custom_emoji_ids)} <b>Госуслуги:</b> "
+        f"{'✅' if 'госуслуги' in document_keys else '❌'}",
         "",
-        f"🔎 <b>Интересовались этим:</b> {esc(request_reason)}",
+        f"{emoji_html('search', custom_emoji_ids)} "
+        f"<b>Интересовались этим:</b> {esc(request_reason)}",
     ]
     summary = str(evidence.get("summary") or "").strip()
     recommendation = summary or _recommendation(score)
@@ -384,6 +393,10 @@ class GPTAnalyzer:
         self._api_key = api_key.strip()
         self._model = model.strip() or "gpt-5-mini"
         self._requester = requester
+        self._custom_emoji_ids: dict[str, str] = {}
+
+    def set_custom_emoji_ids(self, custom_emoji_ids: dict[str, str]) -> None:
+        self._custom_emoji_ids = dict(custom_emoji_ids)
 
     async def _request(self, report_text: str, void_text: str) -> dict[str, Any]:
         payload = {
@@ -437,7 +450,11 @@ class GPTAnalyzer:
                 evidence = await self._request(report_text, void_text)
             if not isinstance(evidence, dict):
                 raise ValueError("GPT evidence is not an object")
-            return build_rating(report, _enrich_evidence(evidence, void_text))
+            return build_rating(
+                report,
+                _enrich_evidence(evidence, void_text),
+                self._custom_emoji_ids,
+            )
         except Exception as exc:
             logger.warning("GPT analysis failed (%s).", type(exc).__name__)
             return None
