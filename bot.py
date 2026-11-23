@@ -235,14 +235,16 @@ def format_error_response(error_text: str) -> str:
 
 def format_combined_report(
     intimcity_text: str,
-    lookup_text: str,
     analysis_text: str | None = None,
 ) -> str:
-    sections = [f"<b>IntimCity</b>\n{html.escape(intimcity_text)}"]
+    sections = [html.escape(intimcity_text)]
     if analysis_text:
         sections.append(analysis_text)
-    sections.append(f"<b>{html.escape(SOURCE_NAME)}</b>\n{lookup_text}")
     return "\n\n".join(sections)
+
+
+def format_full_void_report(lookup_text: str) -> str:
+    return f"<b>Полный отчёт {html.escape(SOURCE_NAME)}</b>\n\n{lookup_text}"
 
 
 def format_status_preview(status: RecordStatus, comment: str) -> str:
@@ -372,7 +374,7 @@ async def _execute_check(
             lookup_text,
         )
     if lookup_text is not None:
-        formatted = format_combined_report(formatted, lookup_text, analysis_text)
+        formatted = format_combined_report(formatted, analysis_text)
     parse_mode = "HTML" if lookup_text is not None else None
     if report is None and lookup_text is None:
         await status_msg.edit_text(
@@ -411,6 +413,14 @@ async def _execute_check(
             )
         if ctx is not None:
             ctx.result_message_id = last_msg.message_id
+
+    if lookup_text is not None:
+        full_report = format_full_void_report(lookup_text)
+        for chunk in split_telegram_messages(
+            full_report,
+            max_len=TELEGRAM_MAX_MESSAGE_LEN,
+        ):
+            await message.answer(chunk, parse_mode="HTML")
 
     # Resolve record_id in background after user already received the result
     if ctx is not None:
@@ -795,7 +805,6 @@ async def cb_confirm_save_status(
                 analysis_text = refreshed
         updated_text = format_combined_report(
             updated_text,
-            ctx.secondary_lookup_text,
             analysis_text,
         )
     parse_mode = "HTML" if ctx.secondary_lookup_text is not None else None
