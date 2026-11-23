@@ -13,11 +13,37 @@ import aiohttp
 
 SOURCE_NAME = "VOID API"
 API_URL = "https://api.void.ltd/v2/search/phone"
-MAX_REPORT_LENGTH = 3500
 logger = logging.getLogger(__name__)
 
 Response = tuple[int, Any]
 Requester = Callable[[str, str], Awaitable[Response]]
+
+FIELD_LABELS = {
+    "type": "Тип результата",
+    "names": "Имена",
+    "full_name": "ФИО",
+    "possible_names": "Возможные имена",
+    "birth_dates": "Даты рождения",
+    "birth_date": "Дата рождения",
+    "age": "Возраст",
+    "phones": "Телефоны",
+    "phone": "Телефон",
+    "mobile_phone": "Мобильный телефон",
+    "carrier": "Оператор",
+    "region": "Регион",
+    "country": "Страна",
+    "passport": "Паспорт",
+    "passports": "Паспорта",
+    "telegram_id": "Telegram ID",
+    "login": "Логин",
+    "link": "Ссылка",
+    "max_id": "MAX ID",
+    "address": "Адрес",
+    "email": "Email",
+    "emails": "Email",
+    "source": "Источник",
+}
+SECRET_FIELDS = {"token", "api_key", "apikey", "access_token"}
 
 
 async def _request_phone(token: str, phone: str) -> Response:
@@ -106,13 +132,6 @@ def _best_name(values: list[str]) -> str | None:
     return best
 
 
-def _mask_identifier(value: str) -> str:
-    digits = re.sub(r"\D", "", value)
-    if len(digits) < 4:
-        return "скрыто"
-    return f"•••• {digits[-4:]}"
-
-
 def _one_or_conflict(values: list[str]) -> str | None:
     unique = _unique(values)
     if not unique:
@@ -141,7 +160,50 @@ def _confirmed_contact(
             for field in fields:
                 values.extend(_iter_strings(record.get(field)))
     unique = _unique(values)
-    return ", ".join(unique[:3]) if unique else None
+    return ", ".join(unique) if unique else None
+
+
+def _field_label(key: str) -> str:
+    return FIELD_LABELS.get(key, key.replace("_", " ").strip().capitalize())
+
+
+def _format_full_value(value: Any) -> str:
+    if value is None:
+        return "Нет данных"
+    if isinstance(value, bool):
+        return "Да" if value else "Нет"
+    if isinstance(value, (str, int, float)):
+        text = str(value).strip()
+        return html.escape(text, quote=False) if text else "Нет данных"
+    if isinstance(value, list):
+        if not value:
+            return "Нет данных"
+        if all(not isinstance(item, (dict, list)) for item in value):
+            return ", ".join(_format_full_value(item) for item in value)
+        return "\n".join(
+            f"  {index}. {_format_full_value(item)}"
+            for index, item in enumerate(value, start=1)
+        )
+    if isinstance(value, dict):
+        if not value:
+            return "Нет данных"
+        return "\n".join(
+            f"  <b>{html.escape(_field_label(str(key)), quote=False)}:</b> "
+            f"{_format_full_value(item)}"
+            for key, item in value.items()
+            if str(key).casefold() not in SECRET_FIELDS
+        )
+    return html.escape(str(value), quote=False)
+
+
+def _format_object_fields(obj: dict[str, Any], prefix: str = "• ") -> list[str]:
+    lines: list[str] = []
+    for key, value in obj.items():
+        if str(key).casefold() in SECRET_FIELDS:
+            continue
+        label = html.escape(_field_label(str(key)), quote=False)
+        lines.append(f"{prefix}<b>{label}:</b> {_format_full_value(value)}")
+    return lines
 
 
 def _format_data(data: Any, requested_phone: str) -> str:
@@ -189,7 +251,7 @@ def _format_data(data: Any, requested_phone: str) -> str:
     whatsapp = _confirmed_contact(groups, "whatsapp", ("login", "link", "full_name"))
 
     passports = _collect(objects, "passport", "passports")
-    passport = ", ".join(_mask_identifier(value) for value in passports[:2]) if passports else None
+    passport = ", ".join(passports) if passports else None
 
     found = data.get("found")
     sources = data.get("sources")
@@ -212,7 +274,7 @@ def _format_data(data: Any, requested_phone: str) -> str:
         lines.extend([
             "",
             "🔎 <b>Телефонные книги:</b>",
-            esc(", ".join(phonebook_names[:10])),
+            esc(", ".join(phonebook_names)),
         ])
     if max_contact:
         lines.extend(["", f"🟣 <b>MAX:</b> {esc(max_contact)}"])
@@ -226,11 +288,34 @@ def _format_data(data: Any, requested_phone: str) -> str:
         "",
         f"📊 <b>Найдено:</b> {esc(found_text)} записей из {esc(sources_text)} источников",
     ])
+    lines.extend(["", "📋 <b>Все данные VOID API</b>"])
+    if summary:
+        lines.extend(["", "<b>Сводка</b>"])
+        lines.extend(_format_object_fields(summary))
+    for group_index, group in enumerate(groups, start=1):
+        source = group.get("source") or f"Источник {group_index}"
+        lines.extend([
+            "",
+            f"🗂 <b>Источник {group_index}: {esc(source)}</b>",
+        ])
+        group_meta = {
+            key: value
+            for key, value in group.items()
+            if key not in {"source", "records"}
+        }
+        lines.extend(_format_object_fields(group_meta))
+        group_records = group.get("records")
+        if not isinstance(group_records, list) or not group_records:
+            lines.append("• Нет записей")
+            continue
+        for record_index, record in enumerate(group_records, start=1):
+            lines.append(f"<b>Запись {record_index}</b>")
+            if isinstance(record, dict):
+                lines.extend(_format_object_fields(record))
+            else:
+                lines.append(_format_full_value(record))
 
-    report = "\n".join(lines)
-    if len(report) > MAX_REPORT_LENGTH:
-        report = report[: MAX_REPORT_LENGTH - 24].rstrip() + "\n…часть данных скрыта"
-    return report
+    return "\n".join(lines)
 
 
 class VoidLookup:

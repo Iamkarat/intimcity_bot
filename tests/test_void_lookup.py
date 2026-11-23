@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import AsyncMock
 
-from services.void_lookup import MAX_REPORT_LENGTH, VoidLookup
+from services.void_lookup import VoidLookup
 
 
 class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
@@ -113,10 +113,11 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("📅 <b>Дата рождения:</b> 01.01.1990", result)
         self.assertIn("🔎 <b>Телефонные книги:</b>", result)
         self.assertIn("Подпись 0-0", result)
-        self.assertIn("🛂 <b>Паспорт:</b> •••• 3456", result)
+        self.assertIn("🛂 <b>Паспорт:</b> 4510 123456", result)
         self.assertIn("📊 <b>Найдено:</b> 13 записей из 7 источников", result)
+        self.assertIn("🗂 <b>Источник 7: Телефонная книга 6</b>", result)
+        self.assertIn("Подпись 6-0", result)
         self.assertNotIn("{", result)
-        self.assertNotIn("4510 123456", result)
 
     async def test_partial_dossier_hides_unconfirmed_messengers(self) -> None:
         requester = AsyncMock(
@@ -195,7 +196,8 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, "🔎 Ничего не найдено")
 
-    async def test_large_response_is_capped(self) -> None:
+    async def test_large_response_is_not_truncated(self) -> None:
+        long_value = "x" * 5000
         requester = AsyncMock(
             return_value=(
                 200,
@@ -203,7 +205,7 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
                     "ok": True,
                     "data": {
                         "type": "dossier",
-                        "summary": {"possible_names": ["x" * (MAX_REPORT_LENGTH * 2)]},
+                        "summary": {"possible_names": [long_value]},
                         "groups": [],
                         "found": 1,
                         "sources": 1,
@@ -215,4 +217,40 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
 
         result = await lookup.check("+79991234567")
 
-        self.assertLessEqual(len(result), MAX_REPORT_LENGTH)
+        self.assertIn(long_value, result)
+        self.assertNotIn("часть данных скрыта", result)
+
+    async def test_all_record_fields_are_formatted(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"phone": "79991234567"},
+                        "groups": [
+                            {
+                                "source": "Полная база",
+                                "records": [
+                                    {
+                                        "passport": "4510 123456",
+                                        "address": "Москва, Тверская, 1",
+                                        "custom_field": "Полное значение",
+                                    }
+                                ],
+                            }
+                        ],
+                        "found": 1,
+                        "sources": 1,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("<b>Паспорт:</b> 4510 123456", result)
+        self.assertIn("<b>Адрес:</b> Москва, Тверская, 1", result)
+        self.assertIn("<b>Custom field:</b> Полное значение", result)
