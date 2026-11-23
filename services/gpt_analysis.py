@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -36,6 +37,10 @@ excluded_banks — отдельно Ozon Банк и Еком Банк.
 7. full_name, age, country — основные данные человека.
 bank_identity — имя владельца, указанное именно в банковских данных.
 phonebook_names — все уникальные подписи из телефонных книг.
+Для этих полей обязательно просмотри ВСЕ секции «Источник» и «Запись», а не только
+верхнюю сводку. Если в сводке написано «Нет данных», но сведения есть в записях,
+используй сведения из записей. Возраст вычисли по полной дате рождения, если готового
+возраста нет. Из нескольких совместимых вариантов ФИО выбери наиболее полное.
 8. summary — короткая рекомендация в стиле «Президент рекомендует брать данного
 гостя: ...», основанная только на подтверждённых фактах, без баллов и выдумок.
 """.strip()
@@ -154,6 +159,87 @@ def _recommendation(score: int) -> str:
 
 def _format_points(value: int) -> str:
     return f"+{value}" if value > 0 else str(value)
+
+
+def _report_field_values(void_text: str, *labels: str) -> list[str]:
+    wanted = {label.casefold() for label in labels}
+    values: list[str] = []
+    pattern = re.compile(r"<b>([^<]+):</b>\s*(.*)")
+    for line in void_text.splitlines():
+        match = pattern.search(line)
+        if not match or html.unescape(match.group(1)).strip().casefold() not in wanted:
+            continue
+        value = html.unescape(re.sub(r"<[^>]+>", "", match.group(2))).strip()
+        if value and value.casefold() not in {"нет данных", "скрыто"}:
+            values.append(value)
+    return values
+
+
+def _fallback_name(void_text: str) -> str | None:
+    candidates: list[str] = []
+    for value in _report_field_values(
+        void_text,
+        "ФИО",
+        "Полное имя",
+        "Имена",
+        "Возможные имена",
+    ):
+        candidates.extend(part.strip() for part in value.split(",") if part.strip())
+    plausible = [
+        value
+        for value in dict.fromkeys(candidates)
+        if 2 <= len(value.split()) <= 5
+        and not re.fullmatch(r"[\d+().\s-]+", value)
+    ]
+    return max(plausible, key=lambda value: (len(value.split()), len(value)), default=None)
+
+
+def _fallback_age(void_text: str) -> int | None:
+    for value in _report_field_values(void_text, "Возраст"):
+        match = re.search(r"\b(\d{1,3})\b", value)
+        if match and 0 <= int(match.group(1)) <= 120:
+            return int(match.group(1))
+    parsed_dates: set[date] = set()
+    for value in _report_field_values(void_text, "Дата рождения", "Даты рождения"):
+        for part in value.split(","):
+            cleaned = part.strip()
+            for pattern in ("%d.%m.%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+                try:
+                    parsed_dates.add(datetime.strptime(cleaned, pattern).date())
+                    break
+                except ValueError:
+                    continue
+    if len(parsed_dates) != 1:
+        return None
+    born = next(iter(parsed_dates))
+    today = date.today()
+    if born > today:
+        return None
+    return today.year - born.year - (
+        (today.month, today.day) < (born.month, born.day)
+    )
+
+
+def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]:
+    enriched = dict(evidence)
+    if not str(enriched.get("full_name") or "").strip():
+        enriched["full_name"] = _fallback_name(void_text) or ""
+    age = enriched.get("age")
+    if not isinstance(age, int) or isinstance(age, bool):
+        enriched["age"] = _fallback_age(void_text)
+    if not str(enriched.get("country") or "").strip():
+        countries = _report_field_values(void_text, "Страна")
+        enriched["country"] = countries[0] if countries else ""
+    if not enriched.get("phonebook_names"):
+        names: list[str] = []
+        for value in _report_field_values(
+            void_text,
+            "Имена",
+            "Возможные имена",
+        ):
+            names.extend(part.strip() for part in value.split(",") if part.strip())
+        enriched["phonebook_names"] = list(dict.fromkeys(names))
+    return enriched
 
 
 def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
@@ -351,7 +437,7 @@ class GPTAnalyzer:
                 evidence = await self._request(report_text, void_text)
             if not isinstance(evidence, dict):
                 raise ValueError("GPT evidence is not an object")
-            return build_rating(report, evidence)
+            return build_rating(report, _enrich_evidence(evidence, void_text))
         except Exception as exc:
             logger.warning("GPT analysis failed (%s).", type(exc).__name__)
             return None

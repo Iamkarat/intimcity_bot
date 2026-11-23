@@ -143,6 +143,34 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
         requester.assert_not_awaited()
 
+    async def test_card_uses_values_from_full_records_when_ai_misses_them(self) -> None:
+        evidence = _evidence(
+            full_name="",
+            age=None,
+            country="",
+            phonebook_names=[],
+        )
+        requester = AsyncMock(return_value=evidence)
+        analyzer = GPTAnalyzer("secret", requester=requester)
+        void_report = (
+            "👤 <b>ФИО:</b> Нет данных\n"
+            "📅 <b>Дата рождения:</b> Нет данных\n\n"
+            "🗂 <b>Источник 1: Телефонная книга</b>\n"
+            "• <b>Имена:</b> Обухов Владимир Александрович, Владимир Обухов\n"
+            "• <b>Дата рождения:</b> 1967-03-14\n"
+            "• <b>Страна:</b> Россия"
+        )
+
+        result = await analyzer.analyze(self._report(), "IntimCity", void_report)
+
+        expected_age = date.today().year - 1967 - (
+            (date.today().month, date.today().day) < (3, 14)
+        )
+        self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
+        self.assertIn(f"<b>Возраст:</b> {expected_age}", result)
+        self.assertIn("<b>Страна:</b> Россия", result)
+        self.assertIn("Обухов Владимир Александрович, Владимир Обухов", result)
+
 
 if __name__ == "__main__":
     unittest.main()
