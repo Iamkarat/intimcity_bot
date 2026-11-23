@@ -47,6 +47,8 @@ class Settings:
     verified_users_path: Path
     access_answer: str
     welcome_image_path: Path
+    openai_api_key: str = ""
+    openai_model: str = "gpt-5-mini"
 
     def __repr__(self) -> str:
         return (
@@ -54,6 +56,8 @@ class Settings:
             f"bot_token={'***' if self.bot_token else '<empty>'}, "
             f"allowed_user_ids_count={len(self.allowed_user_ids)}, "
             f"void_api_token={'***' if self.void_api_token else '<empty>'}, "
+            f"openai_api_key={'***' if self.openai_api_key else '<empty>'}, "
+            f"openai_model={self.openai_model!r}, "
             f"intimcity_login={'***' if self.intimcity_login else '<empty>'}, "
             f"intimcity_password={'***' if self.intimcity_password else '<empty>'}, "
             f"intimcity_url={self.intimcity_url!r}, "
@@ -120,4 +124,6 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         verified_users_path=session_dir / "verified_users.json",
         access_answer=os.getenv("ACCESS_ANSWER", "ананас").strip().lower() or "ананас",
         welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
+        openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip() or "gpt-5-mini",
     )

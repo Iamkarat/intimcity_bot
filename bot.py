@@ -39,6 +39,7 @@ from services.intimcity import (
     RecordStatus,
     sanitize_site_comment,
 )
+from services.gpt_analysis import GPTAnalyzer
 from services.parser import (
     CheckReport,
     TELEGRAM_MAX_MESSAGE_LEN,
@@ -89,6 +90,7 @@ class ActiveCheckContext:
     saving: bool = False
     resolve_task: asyncio.Task[None] | None = None
     secondary_lookup_text: str | None = None
+    analysis_text: str | None = None
 
 
 class ActiveCheckStore:
@@ -231,11 +233,16 @@ def format_error_response(error_text: str) -> str:
     return f"⚠️ Ошибка проверки\n\n{error_text}"
 
 
-def format_combined_report(intimcity_text: str, lookup_text: str) -> str:
-    return (
-        f"<b>IntimCity</b>\n{html.escape(intimcity_text)}\n\n"
-        f"<b>{html.escape(SOURCE_NAME)}</b>\n{lookup_text}"
-    )
+def format_combined_report(
+    intimcity_text: str,
+    lookup_text: str,
+    analysis_text: str | None = None,
+) -> str:
+    sections = [f"<b>IntimCity</b>\n{html.escape(intimcity_text)}"]
+    if analysis_text:
+        sections.append(analysis_text)
+    sections.append(f"<b>{html.escape(SOURCE_NAME)}</b>\n{lookup_text}")
+    return "\n\n".join(sections)
 
 
 def format_status_preview(status: RecordStatus, comment: str) -> str:
@@ -319,6 +326,7 @@ async def _execute_check(
     check_type: CheckType,
     query: str,
     secondary_lookup: VoidLookup | None = None,
+    gpt_analyzer: GPTAnalyzer | None = None,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
@@ -356,8 +364,15 @@ async def _execute_check(
         )
         report = None
 
+    analysis_text = None
+    if lookup_text is not None and report is not None and gpt_analyzer is not None:
+        analysis_text = await gpt_analyzer.analyze(
+            report,
+            format_check_report(report),
+            lookup_text,
+        )
     if lookup_text is not None:
-        formatted = format_combined_report(formatted, lookup_text)
+        formatted = format_combined_report(formatted, lookup_text, analysis_text)
     parse_mode = "HTML" if lookup_text is not None else None
     if report is None and lookup_text is None:
         await status_msg.edit_text(
@@ -377,6 +392,7 @@ async def _execute_check(
             before_ids=before_ids,
             is_multipart=len(chunks) > 1,
             secondary_lookup_text=lookup_text,
+            analysis_text=analysis_text,
         )
         token = active_checks.put(ctx)
         markup = result_keyboard(check_type.value, token=token, can_mark=True)
@@ -453,6 +469,7 @@ async def handle_phone_input(
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
     secondary_lookup: VoidLookup | None = None,
+    gpt_analyzer: GPTAnalyzer | None = None,
 ) -> None:
     phone = validate_phone(message.text or "")
     if phone is None:
@@ -462,7 +479,14 @@ async def handle_phone_input(
         )
         return
     await _execute_check(
-        message, state, intimcity, active_checks, CheckType.PHONE, phone, secondary_lookup
+        message,
+        state,
+        intimcity,
+        active_checks,
+        CheckType.PHONE,
+        phone,
+        secondary_lookup,
+        gpt_analyzer,
     )
 
 
@@ -684,6 +708,7 @@ async def cb_confirm_save_status(
     bot: Bot,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
+    gpt_analyzer: GPTAnalyzer | None = None,
 ) -> None:
     data = await state.get_data()
     token = data.get("pending_token", "")
@@ -759,7 +784,20 @@ async def cb_confirm_save_status(
     final_report = updated_report or ctx.report
     updated_text = format_check_report(final_report, applied_status_note=status_note)
     if ctx.secondary_lookup_text is not None:
-        updated_text = format_combined_report(updated_text, ctx.secondary_lookup_text)
+        analysis_text = ctx.analysis_text
+        if gpt_analyzer is not None:
+            refreshed = await gpt_analyzer.analyze(
+                final_report,
+                format_check_report(final_report),
+                ctx.secondary_lookup_text,
+            )
+            if refreshed is not None:
+                analysis_text = refreshed
+        updated_text = format_combined_report(
+            updated_text,
+            ctx.secondary_lookup_text,
+            analysis_text,
+        )
     parse_mode = "HTML" if ctx.secondary_lookup_text is not None else None
     updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
     final_markup = result_keyboard(check_type.value, can_mark=False)
@@ -840,6 +878,7 @@ async def run_bot(settings: Settings) -> None:
         settings=settings,
     )
     secondary_lookup = VoidLookup(settings.void_api_token)
+    gpt_analyzer = GPTAnalyzer(settings.openai_api_key, settings.openai_model)
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)
@@ -850,6 +889,7 @@ async def run_bot(settings: Settings) -> None:
     dp["active_checks"] = active_checks
     dp["settings"] = settings
     dp["secondary_lookup"] = secondary_lookup
+    dp["gpt_analyzer"] = gpt_analyzer
 
     warmup_task: asyncio.Task[None] | None = None
 
