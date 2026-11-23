@@ -44,7 +44,7 @@ from services.parser import (
     format_check_report,
     split_telegram_messages,
 )
-from services.telegram_lookup import SOURCE_BOT, TelegramLookup
+from services.void_lookup import SOURCE_NAME, VoidLookup
 from states import CheckStates
 
 logging.basicConfig(
@@ -87,7 +87,7 @@ class ActiveCheckContext:
     saved: bool = False
     saving: bool = False
     resolve_task: asyncio.Task[None] | None = None
-    telegram_lookup_text: str | None = None
+    secondary_lookup_text: str | None = None
 
 
 class ActiveCheckStore:
@@ -310,19 +310,19 @@ async def _execute_check(
     active_checks: ActiveCheckStore,
     check_type: CheckType,
     query: str,
-    telegram_lookup: TelegramLookup | None = None,
+    secondary_lookup: VoidLookup | None = None,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
     lookup_text = None
     try:
-        if telegram_lookup is None:
+        if secondary_lookup is None:
             report, before_ids = await intimcity.check_fast(check_type, query)
         else:
             city_result, lookup_text = await asyncio.gather(
                 intimcity.check_fast(check_type, query),
-                telegram_lookup.check(query),
+                secondary_lookup.check(query),
                 return_exceptions=True,
             )
             if isinstance(lookup_text, asyncio.CancelledError):
@@ -349,7 +349,7 @@ async def _execute_check(
         report = None
 
     if lookup_text is not None:
-        formatted = f"IntimCity\n{formatted}\n\n{SOURCE_BOT}\n{lookup_text}"
+        formatted = f"IntimCity\n{formatted}\n\n{SOURCE_NAME}\n{lookup_text}"
     if report is None and lookup_text is None:
         await status_msg.edit_text(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
@@ -367,7 +367,7 @@ async def _execute_check(
             report=report,
             before_ids=before_ids,
             is_multipart=len(chunks) > 1,
-            telegram_lookup_text=lookup_text,
+            secondary_lookup_text=lookup_text,
         )
         token = active_checks.put(ctx)
         markup = result_keyboard(check_type.value, token=token, can_mark=True)
@@ -442,7 +442,7 @@ async def handle_phone_input(
     state: FSMContext,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
-    telegram_lookup: TelegramLookup | None = None,
+    secondary_lookup: VoidLookup | None = None,
 ) -> None:
     phone = validate_phone(message.text or "")
     if phone is None:
@@ -452,7 +452,7 @@ async def handle_phone_input(
         )
         return
     await _execute_check(
-        message, state, intimcity, active_checks, CheckType.PHONE, phone, telegram_lookup
+        message, state, intimcity, active_checks, CheckType.PHONE, phone, secondary_lookup
     )
 
 
@@ -748,8 +748,8 @@ async def cb_confirm_save_status(
 
     final_report = updated_report or ctx.report
     updated_text = format_check_report(final_report, applied_status_note=status_note)
-    if ctx.telegram_lookup_text is not None:
-        updated_text = f"IntimCity\n{updated_text}\n\n{SOURCE_BOT}\n{ctx.telegram_lookup_text}"
+    if ctx.secondary_lookup_text is not None:
+        updated_text = f"IntimCity\n{updated_text}\n\n{SOURCE_NAME}\n{ctx.secondary_lookup_text}"
     updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
     final_markup = result_keyboard(check_type.value, can_mark=False)
 
@@ -825,8 +825,7 @@ async def run_bot(settings: Settings) -> None:
         access_answer=settings.access_answer,
         settings=settings,
     )
-    telegram_lookup = TelegramLookup(bot)
-    dp.message.outer_middleware(telegram_lookup)
+    secondary_lookup = VoidLookup(settings.void_api_token)
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)
@@ -836,7 +835,7 @@ async def run_bot(settings: Settings) -> None:
     dp["intimcity"] = intimcity
     dp["active_checks"] = active_checks
     dp["settings"] = settings
-    dp["telegram_lookup"] = telegram_lookup
+    dp["secondary_lookup"] = secondary_lookup
 
     warmup_task: asyncio.Task[None] | None = None
 

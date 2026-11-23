@@ -36,6 +36,7 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
 class Settings:
     bot_token: str
     allowed_user_ids: frozenset[int]
+    void_api_token: str
     intimcity_login: str
     intimcity_password: str
     intimcity_url: str
@@ -52,6 +53,7 @@ class Settings:
             "Settings("
             f"bot_token={'***' if self.bot_token else '<empty>'}, "
             f"allowed_user_ids_count={len(self.allowed_user_ids)}, "
+            f"void_api_token={'***' if self.void_api_token else '<empty>'}, "
             f"intimcity_login={'***' if self.intimcity_login else '<empty>'}, "
             f"intimcity_password={'***' if self.intimcity_password else '<empty>'}, "
             f"intimcity_url={self.intimcity_url!r}, "
@@ -106,6 +108,7 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
     return Settings(
         bot_token=os.getenv("BOT_TOKEN", "").strip(),
         allowed_user_ids=_parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", "")),
+        void_api_token=os.getenv("VOID_API_TOKEN", "").strip(),
         intimcity_login=os.getenv("INTIMCITY_LOGIN", "").strip(),
         intimcity_password=os.getenv("INTIMCITY_PASSWORD", "").strip(),
         intimcity_url=os.getenv("INTIMCITY_URL", DEFAULT_INTIMCITY_URL).strip()

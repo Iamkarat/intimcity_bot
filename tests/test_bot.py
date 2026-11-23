@@ -39,6 +39,7 @@ def _make_settings(welcome_image_path: Path) -> Settings:
     return Settings(
         bot_token="123456:TESTTOKEN",
         allowed_user_ids=frozenset({111111}),
+        void_api_token="test_void_token",
         intimcity_login="test_login",
         intimcity_password="test_password",
         intimcity_url="https://rlc.intimcity.cards/blacklist/probiv",
