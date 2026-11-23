@@ -9,13 +9,26 @@ from services.void_lookup import MAX_REPORT_LENGTH, VoidLookup
 class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
     async def test_successful_phone_lookup(self) -> None:
         requester = AsyncMock(
-            return_value=(200, {"ok": True, "data": {"result": "Найдена запись"}})
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"phone": "79991234567"},
+                        "groups": [],
+                        "found": 1,
+                        "sources": 1,
+                    },
+                },
+            )
         )
         lookup = VoidLookup("secret-token", requester=requester)
 
         result = await lookup.check("+79991234567")
 
-        self.assertEqual(result, "Найдена запись")
+        self.assertIn("📱 <b>Телефон:</b> +79991234567", result)
+        self.assertIn("📊 <b>Найдено:</b> 1 записей из 1 источников", result)
         requester.assert_awaited_once_with("secret-token", "79991234567")
 
     async def test_missing_token_does_not_call_api(self) -> None:
@@ -53,21 +66,39 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, "Некорректный номер")
 
-    async def test_nested_response_becomes_compact_report(self) -> None:
+    async def test_dossier_with_13_records_from_7_sources(self) -> None:
+        groups = [
+            {
+                "source": f"Телефонная книга {index}",
+                "records": [
+                    {
+                        "names": [f"Подпись {index}-{item}"],
+                        "phone": "79991234567",
+                    }
+                    for item in range(2 if index < 6 else 1)
+                ],
+            }
+            for index in range(7)
+        ]
         requester = AsyncMock(
             return_value=(
                 200,
                 {
                     "ok": True,
                     "data": {
-                        "phone": "79991234567",
-                        "person": {
+                        "type": "dossier",
+                        "summary": {
+                            "phone": "79991234567",
                             "full_name": "Иванов Иван Иванович",
-                            "birth_date": "01.01.1990",
-                            "city": "Москва",
+                            "birth_date": "1990-01-01",
+                            "carrier": "МТС",
+                            "region": "Москва",
+                            "country": "Россия",
+                            "passport": "4510 123456",
                         },
-                        "emails": ["one@example.com", "two@example.com"],
-                        "request_id": "technical-value",
+                        "groups": groups,
+                        "found": 13,
+                        "sources": 7,
                     },
                 },
             )
@@ -76,20 +107,108 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
 
         result = await lookup.check("+79991234567")
 
-        self.assertIn("🔎 Результат поиска", result)
-        self.assertIn("📞 Телефон: 79991234567", result)
-        self.assertIn("👤 ФИО: Иванов Иван Иванович", result)
-        self.assertIn("🎂 Дата рождения: 01.01.1990", result)
-        self.assertIn("✉️ Email: one@example.com, two@example.com", result)
+        self.assertIn("📱 <b>Телефон:</b> +79991234567", result)
+        self.assertIn("▸ <b>Оператор:</b> МТС", result)
+        self.assertIn("👤 <b>ФИО:</b> Иванов Иван Иванович", result)
+        self.assertIn("📅 <b>Дата рождения:</b> 01.01.1990", result)
+        self.assertIn("🔎 <b>Телефонные книги:</b>", result)
+        self.assertIn("Подпись 0-0", result)
+        self.assertIn("🛂 <b>Паспорт:</b> •••• 3456", result)
+        self.assertIn("📊 <b>Найдено:</b> 13 записей из 7 источников", result)
         self.assertNotIn("{", result)
-        self.assertNotIn("request_id", result)
-        self.assertNotIn("technical-value", result)
+        self.assertNotIn("4510 123456", result)
+
+    async def test_partial_dossier_hides_unconfirmed_messengers(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"phone": "79991234567"},
+                        "groups": [
+                            {
+                                "source": "Произвольная база",
+                                "records": [{"telegram_id": "123", "max_id": "456"}],
+                            }
+                        ],
+                        "found": 1,
+                        "sources": 1,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("👤 <b>ФИО:</b> Нет данных", result)
+        self.assertNotIn("<b>Telegram:</b>", result)
+        self.assertNotIn("<b>MAX:</b>", result)
+        self.assertNotIn("<b>WhatsApp:</b>", result)
+
+    async def test_conflicting_identity_data_is_not_presented_as_fact(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {},
+                        "groups": [
+                            {
+                                "source": "Источник один",
+                                "records": [
+                                    {"full_name": "Иванов Иван", "birth_date": "01.01.1990"}
+                                ],
+                            },
+                            {
+                                "source": "Источник два",
+                                "records": [
+                                    {"full_name": "Петров Пётр", "birth_date": "02.02.1992"}
+                                ],
+                            },
+                        ],
+                        "found": 2,
+                        "sources": 2,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("👤 <b>ФИО:</b> Нет данных", result)
+        self.assertIn("📅 <b>Дата рождения:</b> Нет данных", result)
+        self.assertIn("🔹 <b>Возраст:</b> Нет данных", result)
+
+    async def test_nothing_found_error_is_short(self) -> None:
+        requester = AsyncMock(
+            return_value=(404, {"ok": False, "error": "Ничего не найдено"})
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertEqual(result, "🔎 Ничего не найдено")
 
     async def test_large_response_is_capped(self) -> None:
         requester = AsyncMock(
             return_value=(
                 200,
-                {"ok": True, "data": {"description": "x" * (MAX_REPORT_LENGTH * 2)}},
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"possible_names": ["x" * (MAX_REPORT_LENGTH * 2)]},
+                        "groups": [],
+                        "found": 1,
+                        "sources": 1,
+                    },
+                },
             )
         )
         lookup = VoidLookup("secret-token", requester=requester)

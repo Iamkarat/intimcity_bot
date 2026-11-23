@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -230,6 +231,13 @@ def format_error_response(error_text: str) -> str:
     return f"⚠️ Ошибка проверки\n\n{error_text}"
 
 
+def format_combined_report(intimcity_text: str, lookup_text: str) -> str:
+    return (
+        f"<b>IntimCity</b>\n{html.escape(intimcity_text)}\n\n"
+        f"<b>{html.escape(SOURCE_NAME)}</b>\n{lookup_text}"
+    )
+
+
 def format_status_preview(status: RecordStatus, comment: str) -> str:
     status_line = (
         f"{status.label} (Лёгкий гемор — Другое)"
@@ -349,7 +357,8 @@ async def _execute_check(
         report = None
 
     if lookup_text is not None:
-        formatted = f"IntimCity\n{formatted}\n\n{SOURCE_NAME}\n{lookup_text}"
+        formatted = format_combined_report(formatted, lookup_text)
+    parse_mode = "HTML" if lookup_text is not None else None
     if report is None and lookup_text is None:
         await status_msg.edit_text(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
@@ -373,15 +382,16 @@ async def _execute_check(
         markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
-        await status_msg.edit_text(chunks[0], reply_markup=markup)
+        await status_msg.edit_text(chunks[0], reply_markup=markup, parse_mode=parse_mode)
     else:
-        await status_msg.edit_text(chunks[0])
+        await status_msg.edit_text(chunks[0], parse_mode=parse_mode)
         last_msg = status_msg
         for idx, chunk in enumerate(chunks[1:], start=1):
             is_last = idx == len(chunks) - 1
             last_msg = await message.answer(
                 chunk,
                 reply_markup=markup if is_last else None,
+                parse_mode=parse_mode,
             )
         if ctx is not None:
             ctx.result_message_id = last_msg.message_id
@@ -749,7 +759,8 @@ async def cb_confirm_save_status(
     final_report = updated_report or ctx.report
     updated_text = format_check_report(final_report, applied_status_note=status_note)
     if ctx.secondary_lookup_text is not None:
-        updated_text = f"IntimCity\n{updated_text}\n\n{SOURCE_NAME}\n{ctx.secondary_lookup_text}"
+        updated_text = format_combined_report(updated_text, ctx.secondary_lookup_text)
+    parse_mode = "HTML" if ctx.secondary_lookup_text is not None else None
     updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
     final_markup = result_keyboard(check_type.value, can_mark=False)
 
@@ -761,6 +772,7 @@ async def cb_confirm_save_status(
                 message_id=ctx.result_message_id,
                 text=updated_chunks[0],
                 reply_markup=final_markup,
+                parse_mode=parse_mode,
             )
         except TelegramBadRequest:
             logger.warning("Could not edit original result message text; sending fresh update.")
@@ -768,6 +780,7 @@ async def cb_confirm_save_status(
                 chat_id=ctx.chat_id,
                 text=updated_chunks[0],
                 reply_markup=final_markup,
+                parse_mode=parse_mode,
             )
     else:
         # Remove status buttons from the previous multipart result tail and send updated summary
@@ -785,6 +798,7 @@ async def cb_confirm_save_status(
                 chat_id=ctx.chat_id,
                 text=chunk,
                 reply_markup=final_markup if is_last else None,
+                parse_mode=parse_mode,
             )
 
     if callback.message:

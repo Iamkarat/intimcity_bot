@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from datetime import date, datetime
 from typing import Any
 
 import aiohttp
@@ -12,67 +14,10 @@ import aiohttp
 SOURCE_NAME = "VOID API"
 API_URL = "https://api.void.ltd/v2/search/phone"
 MAX_REPORT_LENGTH = 3500
-MAX_LIST_ITEMS = 8
 logger = logging.getLogger(__name__)
 
 Response = tuple[int, Any]
 Requester = Callable[[str, str], Awaitable[Response]]
-
-FIELD_LABELS = {
-    "phone": "📞 Телефон",
-    "phones": "📞 Телефоны",
-    "name": "👤 Имя",
-    "full_name": "👤 ФИО",
-    "fullname": "👤 ФИО",
-    "first_name": "Имя",
-    "firstname": "Имя",
-    "last_name": "Фамилия",
-    "lastname": "Фамилия",
-    "middle_name": "Отчество",
-    "middlename": "Отчество",
-    "birth_date": "🎂 Дата рождения",
-    "birthdate": "🎂 Дата рождения",
-    "birthday": "🎂 Дата рождения",
-    "dob": "🎂 Дата рождения",
-    "age": "Возраст",
-    "email": "✉️ Email",
-    "emails": "✉️ Email",
-    "address": "📍 Адрес",
-    "addresses": "📍 Адреса",
-    "city": "Город",
-    "region": "Регион",
-    "country": "Страна",
-    "operator": "Оператор",
-    "carrier": "Оператор",
-    "telegram": "Telegram",
-    "username": "Username",
-    "usernames": "Usernames",
-    "vk": "VK",
-    "whatsapp": "WhatsApp",
-    "inn": "ИНН",
-    "snils": "СНИЛС",
-    "passport": "Паспорт",
-    "source": "Источник",
-    "sources": "Источники",
-}
-
-SKIPPED_FIELDS = {
-    "id",
-    "_id",
-    "ok",
-    "status",
-    "code",
-    "elapsed",
-    "elapsed_ms",
-    "duration",
-    "duration_ms",
-    "price",
-    "cost",
-    "charged",
-    "balance",
-    "request_id",
-    "query",
-}
 
 
 async def _request_phone(token: str, phone: str) -> Response:
@@ -86,79 +31,206 @@ async def _request_phone(token: str, phone: str) -> Response:
             return response.status, payload
 
 
-def _label(key: Any) -> str:
-    text = str(key).strip()
-    normalized = text.casefold().replace("-", "_").replace(" ", "_")
-    return FIELD_LABELS.get(normalized, text.replace("_", " ").strip().capitalize())
-
-
-def _scalar(value: Any) -> str:
-    if isinstance(value, bool):
-        return "да" if value else "нет"
-    return str(value).strip()
-
-
-def _append_value(lines: list[str], key: Any, value: Any, indent: str = "") -> None:
-    normalized = str(key).casefold().replace("-", "_").replace(" ", "_")
-    if normalized in SKIPPED_FIELDS or value in (None, "", [], {}):
-        return
-
-    label = _label(key)
-    if isinstance(value, dict):
-        lines.append(f"{indent}{label}:")
-        for nested_key, nested_value in value.items():
-            _append_value(lines, nested_key, nested_value, indent + "  ")
-        return
-
+def _iter_strings(value: Any) -> list[str]:
+    if value in (None, "", [], {}):
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (int, float)):
+        return [str(value)]
     if isinstance(value, list):
-        visible = value[:MAX_LIST_ITEMS]
-        if all(not isinstance(item, (dict, list)) for item in visible):
-            text = ", ".join(_scalar(item) for item in visible if item not in (None, ""))
-            if text:
-                suffix = f" (+{len(value) - len(visible)})" if len(value) > len(visible) else ""
-                lines.append(f"{indent}{label}: {text}{suffix}")
-            return
-        lines.append(f"{indent}{label}:")
-        for index, item in enumerate(visible, start=1):
-            if isinstance(item, dict):
-                lines.append(f"{indent}  {index}.")
-                for nested_key, nested_value in item.items():
-                    _append_value(lines, nested_key, nested_value, indent + "     ")
-            else:
-                lines.append(f"{indent}  {index}. {_scalar(item)}")
-        if len(value) > len(visible):
-            lines.append(f"{indent}  …ещё {len(value) - len(visible)}")
-        return
-
-    text = _scalar(value)
-    if text:
-        lines.append(f"{indent}{label}: {text[:500]}")
+        result: list[str] = []
+        for item in value:
+            result.extend(_iter_strings(item))
+        return result
+    if isinstance(value, dict):
+        for key in ("value", "name", "full_name", "number", "phone", "login", "link"):
+            if key in value:
+                return _iter_strings(value[key])
+    return []
 
 
-def _format_data(data: Any) -> str:
-    if isinstance(data, str):
-        return data.strip() or "Ничего не найдено."
-    if data in (None, {}, []):
-        return "Ничего не найдено."
+def _unique(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        cleaned = re.sub(r"\s+", " ", value).strip(" ,;")
+        key = cleaned.casefold()
+        if cleaned and key not in seen:
+            seen.add(key)
+            result.append(cleaned)
+    return result
 
-    if isinstance(data, dict):
-        for key in ("text", "message", "result"):
-            value = data.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()[:MAX_REPORT_LENGTH]
-        lines: list[str] = ["🔎 Результат поиска"]
-        for key, value in data.items():
-            _append_value(lines, key, value)
-    elif isinstance(data, list):
-        lines = ["🔎 Результат поиска"]
-        _append_value(lines, "Найденные записи", data)
-    else:
-        return _scalar(data)[:MAX_REPORT_LENGTH]
+
+def _collect(objects: list[dict[str, Any]], *keys: str) -> list[str]:
+    values: list[str] = []
+    for obj in objects:
+        for key in keys:
+            values.extend(_iter_strings(obj.get(key)))
+    return _unique(values)
+
+
+def _parse_birth_date(value: str) -> date | None:
+    cleaned = value.strip()
+    for pattern in ("%d.%m.%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            parsed = datetime.strptime(cleaned, pattern).date()
+            if date(1900, 1, 1) <= parsed <= date.today():
+                return parsed
+        except ValueError:
+            continue
+    return None
+
+
+def _age(birth_date: date) -> int:
+    today = date.today()
+    return today.year - birth_date.year - (
+        (today.month, today.day) < (birth_date.month, birth_date.day)
+    )
+
+
+def _best_name(values: list[str]) -> str | None:
+    plausible = [
+        value for value in _unique(values)
+        if 2 <= len(value.split()) <= 5 and not re.fullmatch(r"[\d+(). -]+", value)
+    ]
+    if not plausible:
+        return None
+    best = max(plausible, key=lambda value: (len(value.split()), len(value)))
+    best_parts = {part.casefold() for part in best.split()}
+    if any(
+        not {part.casefold() for part in value.split()}.issubset(best_parts)
+        for value in plausible
+    ):
+        return None
+    return best
+
+
+def _mask_identifier(value: str) -> str:
+    digits = re.sub(r"\D", "", value)
+    if len(digits) < 4:
+        return "скрыто"
+    return f"•••• {digits[-4:]}"
+
+
+def _one_or_conflict(values: list[str]) -> str | None:
+    unique = _unique(values)
+    if not unique:
+        return None
+    if len(unique) == 1:
+        return unique[0]
+    return "Есть противоречия"
+
+
+def _confirmed_contact(
+    groups: list[dict[str, Any]],
+    service: str,
+    fields: tuple[str, ...],
+) -> str | None:
+    values: list[str] = []
+    for group in groups:
+        source = str(group.get("source") or "").casefold()
+        if service not in source:
+            continue
+        records = group.get("records")
+        if not isinstance(records, list):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            for field in fields:
+                values.extend(_iter_strings(record.get(field)))
+    unique = _unique(values)
+    return ", ".join(unique[:3]) if unique else None
+
+
+def _format_data(data: Any, requested_phone: str) -> str:
+    if not isinstance(data, dict) or data.get("type") != "dossier":
+        return "🔎 Ничего не найдено"
+
+    summary = data.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    groups_raw = data.get("groups")
+    groups = [group for group in groups_raw or [] if isinstance(group, dict)]
+    records: list[dict[str, Any]] = []
+    for group in groups:
+        group_records = group.get("records")
+        if isinstance(group_records, list):
+            records.extend(record for record in group_records if isinstance(record, dict))
+    objects = [summary, *records]
+
+    phone_values = _collect(objects, "phones", "phone", "mobile_phone")
+    phone = phone_values[0] if phone_values else requested_phone
+    phone_digits = re.sub(r"\D", "", phone)
+    if len(phone_digits) == 11 and phone_digits.startswith("7"):
+        phone = f"+{phone_digits}"
+
+    full_names = _collect(objects, "full_name")
+    official_name = _best_name(full_names) or _best_name(_collect([summary], "names"))
+    possible_names = _collect(objects, "names", "possible_names")
+    phonebook_names = [
+        name for name in possible_names
+        if not official_name or name.casefold() != official_name.casefold()
+    ]
+
+    parsed_dates = {
+        parsed for value in _collect(objects, "birth_dates", "birth_date")
+        if (parsed := _parse_birth_date(value)) is not None
+    }
+    birth_date = next(iter(parsed_dates)) if len(parsed_dates) == 1 else None
+    age = _age(birth_date) if birth_date else _one_or_conflict(_collect(objects, "age"))
+
+    carrier = _one_or_conflict(_collect(objects, "carrier"))
+    region = _one_or_conflict(_collect(objects, "region"))
+    country = _one_or_conflict(_collect(objects, "country"))
+
+    telegram = _confirmed_contact(groups, "telegram", ("login", "link"))
+    max_contact = _confirmed_contact(groups, "max", ("max_id", "login", "link"))
+    whatsapp = _confirmed_contact(groups, "whatsapp", ("login", "link", "full_name"))
+
+    passports = _collect(objects, "passport", "passports")
+    passport = ", ".join(_mask_identifier(value) for value in passports[:2]) if passports else None
+
+    found = data.get("found")
+    sources = data.get("sources")
+    found_text = str(found) if isinstance(found, int) else str(len(records))
+    sources_text = str(sources) if isinstance(sources, int) else str(len(groups))
+
+    esc = lambda value: html.escape(str(value), quote=False)
+    lines = [
+        f"📱 <b>Телефон:</b> {esc(phone)}",
+        "",
+        f"▸ <b>Оператор:</b> {esc(carrier or 'Нет данных')}",
+        f"▸ <b>Регион:</b> {esc(region or 'Нет данных')}",
+        f"▸ <b>Страна:</b> {esc(country or 'Нет данных')}",
+        "",
+        f"👤 <b>ФИО:</b> {esc(official_name or 'Нет данных')}",
+        f"📅 <b>Дата рождения:</b> {birth_date.strftime('%d.%m.%Y') if birth_date else 'Нет данных'}",
+        f"🔹 <b>Возраст:</b> {esc(age if age is not None else 'Нет данных')}",
+    ]
+    if phonebook_names:
+        lines.extend([
+            "",
+            "🔎 <b>Телефонные книги:</b>",
+            esc(", ".join(phonebook_names[:10])),
+        ])
+    if max_contact:
+        lines.extend(["", f"🟣 <b>MAX:</b> {esc(max_contact)}"])
+    if telegram:
+        lines.append(f"✈️ <b>Telegram:</b> {esc(telegram)}")
+    if whatsapp:
+        lines.append(f"🟢 <b>WhatsApp:</b> {esc(whatsapp)}")
+    if passport:
+        lines.extend(["", f"🛂 <b>Паспорт:</b> {esc(passport)}"])
+    lines.extend([
+        "",
+        f"📊 <b>Найдено:</b> {esc(found_text)} записей из {esc(sources_text)} источников",
+    ])
 
     report = "\n".join(lines)
     if len(report) > MAX_REPORT_LENGTH:
-        report = report[: MAX_REPORT_LENGTH - 25].rstrip() + "\n…часть данных скрыта"
-    return report if len(lines) > 1 else "Ничего не найдено."
+        report = report[: MAX_REPORT_LENGTH - 24].rstrip() + "\n…часть данных скрыта"
+    return report
 
 
 class VoidLookup:
@@ -193,7 +265,13 @@ class VoidLookup:
             return "Превышен лимит запросов второго источника."
         if status >= 400 or payload.get("ok") is False:
             error = payload.get("error")
-            return str(error).strip() if error else "Второй источник вернул ошибку."
+            if str(error).strip().casefold() == "ничего не найдено":
+                return "🔎 Ничего не найдено"
+            return (
+                html.escape(str(error).strip(), quote=False)
+                if error
+                else "Второй источник вернул ошибку."
+            )
 
         logger.info("VOID API phone lookup completed (status=%s).", status)
-        return _format_data(payload.get("data"))
+        return _format_data(payload.get("data"), requested_phone=api_phone)
