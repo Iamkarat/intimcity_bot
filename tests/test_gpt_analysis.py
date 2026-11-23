@@ -24,7 +24,12 @@ def _evidence(**overrides):
         "name_match": "match",
         "name_reason": "Имя и фамилия совпадают",
         "report_requests": 5,
-        "summary": "Данные согласованы.",
+        "full_name": "Обухов Владимир Александрович",
+        "age": 59,
+        "country": "Россия",
+        "bank_identity": "Владимир Александрович О.",
+        "phonebook_names": ["Владимир", "Владимир Обухов"],
+        "summary": "Президент рекомендует брать данного гостя.",
     }
     result.update(overrides)
     return result
@@ -54,18 +59,21 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_analyzer_formats_nine_criteria_and_rating(self) -> None:
+    async def test_analyzer_formats_compact_card_and_rating(self) -> None:
         requester = AsyncMock(return_value=_evidence())
         analyzer = GPTAnalyzer("secret", requester=requester)
 
         result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
 
         self.assertIsNotNone(result)
-        self.assertIn("🧠 <b>ИИ-анализ по 9 критериям</b>", result)
-        self.assertIn("1. <b>Проходки за 12 месяцев:</b> +30", result)
-        self.assertIn("2. <b>Проходки за предыдущие 2 года:</b> +15", result)
-        self.assertIn("9. <b>Количество запросов:</b> +5", result)
-        self.assertIn("<b>Рейтинг: 100/100 🟡</b>", result)
+        self.assertIn("📑 <b>Основные данные</b>", result)
+        self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
+        self.assertIn("🏦 <b>Банк:</b>", result)
+        self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
+        self.assertIn("🌐 <b>Контакты:</b>", result)
+        self.assertIn("🆔 <b>ИНН:</b> ✅", result)
+        self.assertIn("🔎 <b>Интересовались этим:</b> 5", result)
+        self.assertIn("<b>Рейтинг: 100% 🟡</b>", result)
         requester.assert_awaited_once_with("IntimCity", "VOID")
 
     def test_serious_gemor_reduces_rating_to_zero(self) -> None:
@@ -75,8 +83,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             _evidence(serious_gemor=True, gemor_reason="Подтверждено воровство"),
         )
 
-        self.assertIn("<b>Геморы:</b> -100", result)
-        self.assertIn("<b>Рейтинг: 25/100 🔴</b>", result)
+        self.assertIn("<b>Рейтинг: 20% 🔴</b>", result)
 
     def test_missing_evidence_receives_negative_points(self) -> None:
         result = build_rating(
@@ -90,11 +97,42 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        self.assertIn("<b>Документы:</b> -20", result)
-        self.assertIn("<b>Банки:</b> -20", result)
-        self.assertIn("<b>Телефонная книга:</b> -10", result)
-        self.assertIn("<b>Совпадение имени:</b> -15", result)
-        self.assertIn("<b>Количество запросов:</b> -5", result)
+        self.assertIn("🆔 <b>ИНН:</b> ❌", result)
+        self.assertIn("🛂 <b>Паспорт:</b> ❌", result)
+        self.assertIn("🏛 <b>Госуслуги:</b> ❌", result)
+        self.assertIn("🔎 <b>Интересовались этим:</b> 20", result)
+
+    def test_reference_example_scores_85(self) -> None:
+        today = date.today()
+        recent_dates = tuple(
+            DateCheckEntry(
+                date=(today - timedelta(days=offset)).strftime("%d.%m.%Y"),
+                passed=1,
+            )
+            for offset in range(11)
+        )
+        report = CheckReport(
+            check_type="phone",
+            query="+79152120193",
+            stats=CheckStats(
+                total=17,
+                not_visited=6,
+                passed=11,
+                unmarked=0,
+                history=recent_dates,
+            ),
+            reviews=[],
+        )
+
+        result = build_rating(
+            report,
+            _evidence(
+                phonebook_entries=5,
+                phonebook_names=["Владимир"] * 5,
+            ),
+        )
+
+        self.assertIn("<b>Рейтинг: 85% 🟡</b>", result)
 
     async def test_missing_key_skips_analysis(self) -> None:
         requester = AsyncMock()

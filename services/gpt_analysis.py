@@ -33,7 +33,11 @@ excluded_banks — отдельно Ozon Банк и Еком Банк.
 к одному человеку; mismatch при явном противоречии; unknown при нехватке данных.
 6. report_requests — значение «интересовались», «запросов» или аналогичный счётчик.
 Не используй found/количество записей VOID вместо количества запросов.
-7. summary — краткий вывод на русском по подтверждённым фактам, без оценки в баллах.
+7. full_name, age, country — основные данные человека.
+bank_identity — имя владельца, указанное именно в банковских данных.
+phonebook_names — все уникальные подписи из телефонных книг.
+8. summary — короткая рекомендация в стиле «Президент рекомендует брать данного
+гостя: ...», основанная только на подтверждённых фактах, без баллов и выдумок.
 """.strip()
 
 RESPONSE_SCHEMA = {
@@ -66,6 +70,14 @@ RESPONSE_SCHEMA = {
                 "type": ["integer", "null"],
                 "minimum": 0,
             },
+            "full_name": {"type": "string"},
+            "age": {"type": ["integer", "null"], "minimum": 0},
+            "country": {"type": "string"},
+            "bank_identity": {"type": "string"},
+            "phonebook_names": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
             "summary": {"type": "string"},
         },
         "required": [
@@ -78,6 +90,11 @@ RESPONSE_SCHEMA = {
             "name_match",
             "name_reason",
             "report_requests",
+            "full_name",
+            "age",
+            "country",
+            "bank_identity",
+            "phonebook_names",
             "summary",
         ],
         "additionalProperties": False,
@@ -164,11 +181,8 @@ def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
     )
 
     if report.stats.passed > 0:
-        checks_per_passage = report.stats.total / report.stats.passed
-        ratio_points = 10 if checks_per_passage <= 7 else 5
-        ratio_reason = (
-            f"{report.stats.passed} проходок на {report.stats.total} проверок"
-        )
+        ratio_points = 10 if report.stats.total <= 7 else 5
+        ratio_reason = f"{report.stats.passed} проходок, {report.stats.total} проверок"
     else:
         ratio_points = 0
         ratio_reason = "проходок нет"
@@ -225,22 +239,51 @@ def build_rating(report: CheckReport, evidence: dict[str, Any]) -> str:
     score = min(100, max(0, raw_score))
     esc = lambda value: html.escape(str(value), quote=False)
 
-    lines = ["🧠 <b>ИИ-анализ по 9 критериям</b>"]
-    for index, item in enumerate(criteria, start=1):
-        lines.append(
-            f"{index}. <b>{esc(item.title)}:</b> "
-            f"{esc(_format_points(item.points))} — {esc(item.reason)}"
-        )
+    full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"
+    country = str(evidence.get("country") or "").strip() or "Нет данных"
+    age = evidence.get("age")
+    age_text = str(age) if isinstance(age, int) and not isinstance(age, bool) else "Нет данных"
+    bank_identity = str(evidence.get("bank_identity") or "").strip()
+    bank_details = ", ".join(banks + excluded)
+    if bank_identity and bank_details:
+        bank_text = f"{bank_identity} ({bank_details})"
+    else:
+        bank_text = bank_identity or bank_details or "Нет данных"
+    phonebook_names = [
+        str(value).strip()
+        for value in evidence.get("phonebook_names") or []
+        if str(value).strip()
+    ]
+    contacts_text = ", ".join(dict.fromkeys(phonebook_names)) or "Нет данных"
+    document_keys = {value.casefold() for value in documents}
+
+    lines = [
+        "📑 <b>Основные данные</b>",
+        "<blockquote>"
+        f"<b>Телефон:</b> {esc(report.query)}\n"
+        f"<b>Страна:</b> {esc(country)}\n\n"
+        f"<b>ФИО:</b> {esc(full_name)}\n\n"
+        f"<b>Возраст:</b> {esc(age_text)}"
+        "</blockquote>",
+        "",
+        "🏦 <b>Банк:</b>",
+        f"<blockquote>{esc(bank_text)}</blockquote>",
+        "",
+        "🌐 <b>Контакты:</b>",
+        f"<blockquote>{esc(contacts_text)}</blockquote>",
+        "",
+        f"🆔 <b>ИНН:</b> {'✅' if 'инн' in document_keys else '❌'}",
+        f"🛂 <b>Паспорт:</b> {'✅' if 'паспорт' in document_keys else '❌'}",
+        f"🏛 <b>Госуслуги:</b> {'✅' if 'госуслуги' in document_keys else '❌'}",
+        "",
+        f"🔎 <b>Интересовались этим:</b> {esc(request_reason)}",
+    ]
     summary = str(evidence.get("summary") or "").strip()
+    recommendation = summary or _recommendation(score)
+    lines.extend(["", f"[{esc(recommendation)}]"])
     lines.extend([
         "",
-        f"📌 {esc(_recommendation(score))}",
-    ])
-    if summary:
-        lines.append(esc(summary))
-    lines.extend([
-        "",
-        f"<b>Рейтинг: {score}/100 {_rating_color(score)}</b>",
+        f"<b>Рейтинг: {score}% {_rating_color(score)}</b>",
     ])
     return "\n".join(lines)
 
