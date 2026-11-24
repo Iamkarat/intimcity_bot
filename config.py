@@ -52,6 +52,7 @@ class Settings:
     required_channel_id: int = -1004454074483
     required_channel_url: str = "https://t.me/+sKrL8ukXGHViMjQy"
     admin_contact_url: str = "https://t.me/Video_lifeee"
+    admin_notifications_chat_id: int = 0
     access_db_path: Path = BASE_DIR / ".browser_state" / "access.sqlite3"
     google_spreadsheet_id: str = ""
     google_service_account_json_b64: str = ""
@@ -142,6 +143,9 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         admin_contact_url=os.getenv(
             "ADMIN_CONTACT_URL", "https://t.me/Video_lifeee"
         ).strip(),
+        admin_notifications_chat_id=int(
+            os.getenv("ADMIN_NOTIFICATIONS_CHAT_ID", "0").strip() or "0"
+        ),
         access_db_path=session_dir / "access.sqlite3",
         google_spreadsheet_id=os.getenv("GOOGLE_SPREADSHEET_ID", "").strip(),
         google_service_account_json_b64=os.getenv(

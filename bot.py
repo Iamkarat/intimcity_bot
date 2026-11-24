@@ -696,10 +696,15 @@ async def _finish_onboarding(
     )
     await state.clear()
     access = access_repository.get_user(message.from_user.id)
-    for admin_id in settings.allowed_user_ids:
+    notification_chats = (
+        [settings.admin_notifications_chat_id]
+        if settings.admin_notifications_chat_id
+        else list(settings.allowed_user_ids)
+    )
+    for chat_id in notification_chats:
         try:
             await message.bot.send_message(
-                admin_id,
+                chat_id,
                 "Новая авторизация PRESIDENT SCORE\n"
                 f"Telegram: @{message.from_user.username or 'нет'} "
                 f"({message.from_user.id})\n"
@@ -709,7 +714,7 @@ async def _finish_onboarding(
                 f"Комментарий: {comment or 'нет'}",
             )
         except Exception:
-            logger.warning("Could not notify admin %s.", admin_id)
+            logger.warning("Could not send authorization notification to %s.", chat_id)
     asyncio.create_task(crm.sync_pending(access_repository))
     await message.answer("Авторизация завершена. Доступ к боту открыт.")
     await _send_welcome(message, settings)
@@ -829,6 +834,19 @@ async def cmd_generate_key(
         f"Ключ: <code>{html.escape(raw_key)}</code>\n"
         f"Условия: ${amount:g}, {days} дней, {quota} запросов.\n\n"
         "Ключ сработает только для этого Telegram ID.",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("chatid"))
+async def cmd_chat_id(
+    message: Message,
+    settings: Settings,
+) -> None:
+    if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
+        return
+    await message.answer(
+        f"ID этого чата: <code>{message.chat.id}</code>",
         parse_mode="HTML",
     )
 
