@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from services.access_repository import AccessRepository
+
+
+class TestAccessRepository(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.repository = AccessRepository(
+            Path(self.tmpdir.name) / "access.sqlite3"
+        )
+
+    def tearDown(self) -> None:
+        self.repository.close()
+        self.tmpdir.cleanup()
+
+    def _prepare_user(self, telegram_id: int, phone: str) -> None:
+        self.repository.touch_user(telegram_id, f"user{telegram_id}")
+        self.repository.set_membership_verified(telegram_id)
+        self.assertTrue(self.repository.set_contact(telegram_id, phone))
+
+    def test_paid_key_is_one_time_and_grants_quota(self) -> None:
+        self._prepare_user(1001, "+79990000001")
+        self._prepare_user(1002, "+79990000002")
+        self.assertTrue(
+            self.repository.add_key(
+                "PAID-ONE",
+                created_by=1,
+                amount=50,
+                duration_days=30,
+                quota=300,
+            )
+        )
+
+        first = self.repository.activate_key(1001, "PAID-ONE")
+        second = self.repository.activate_key(1002, "PAID-ONE")
+
+        self.assertTrue(first.ok)
+        self.assertEqual(first.quota, 300)
+        self.assertFalse(second.ok)
+        access = self.repository.get_user(1001)
+        self.assertTrue(access.is_active)
+        self.assertEqual(access.quota_remaining, 300)
+        self.assertEqual(access.revenue, 50)
+
+    def test_phone_cannot_be_reused_by_another_account(self) -> None:
+        self._prepare_user(2001, "+79990000003")
+        self.repository.touch_user(2002, "second")
+
+        self.assertFalse(self.repository.set_contact(2002, "+79990000003"))
+
+    def test_quota_is_consumed_and_stops_at_limit(self) -> None:
+        self._prepare_user(3001, "+79990000004")
+        self.repository.add_key(
+            "SMALL",
+            created_by=1,
+            amount=1,
+            duration_days=30,
+            quota=2,
+        )
+        self.repository.activate_key(3001, "SMALL")
+
+        self.assertTrue(self.repository.consume_request(3001))
+        self.assertTrue(self.repository.consume_request(3001))
+        self.assertFalse(self.repository.consume_request(3001))
+        self.assertEqual(self.repository.get_user(3001).quota_remaining, 0)
+
+    def test_legacy_users_are_imported_without_quota(self) -> None:
+        legacy_path = Path(self.tmpdir.name) / "verified_users.json"
+        legacy_path.write_text(json.dumps([4001, 4002]), encoding="utf-8")
+
+        imported = self.repository.import_legacy(legacy_path)
+
+        self.assertEqual(imported, 2)
+        access = self.repository.get_user(4001)
+        self.assertTrue(access.is_active)
+        self.assertIsNone(access.quota_remaining)
+        self.assertTrue(self.repository.consume_request(4001))
+
+    def test_revoke_disables_access(self) -> None:
+        self._prepare_user(5001, "+79990000005")
+        self.repository.add_key("REVOKE", created_by=1)
+        self.repository.activate_key(5001, "REVOKE")
+
+        self.assertTrue(self.repository.revoke(5001))
+        self.assertFalse(self.repository.get_user(5001).is_active)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,7 @@ from services.intimcity import (
     sanitize_site_comment,
     select_unambiguous_record,
 )
+from services.access_repository import AccessRepository
 from services.parser import (
     CheckReport,
     CheckStats,
@@ -402,15 +403,22 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         intro_urls = [btn.url for row in intro.inline_keyboard for btn in row]
         self.assertEqual(
             intro_texts,
-            ["Авторизоваться", "PRESIDENT FORUM ↗", "PRESIDENT SCHOOL ↗"],
+            [
+                "Подписаться на PRESIDENT FORUM ↗",
+                "PRESIDENT SCHOOL ↗",
+                "Проверить подписку",
+            ],
         )
-        self.assertEqual(intro_callbacks, ["access:authorize", None, None])
+        self.assertEqual(
+            intro_callbacks,
+            [None, None, "access:check_subscription"],
+        )
         self.assertEqual(
             intro_urls,
             [
-                None,
-                "https://t.me/+sKrL8ukXGHVjMjQy",
+                "https://t.me/+sKrL8ukXGHViMjQy",
                 "https://presidentmodel.io/forum/#qa",
+                None,
             ],
         )
 
@@ -448,14 +456,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.send_message = AsyncMock()
 
-    async def test_allowed_users_middleware_with_riddle(self) -> None:
+    async def test_access_middleware_allows_admin_and_onboarding_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir) / "welcome.jpg")
-            store = bot_module.AccessStore(settings.verified_users_path)
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
             mw = bot_module.AllowedUsersMiddleware(
                 allowed_user_ids=frozenset({111111}),
-                access_store=store,
-                access_answer="ананас",
+                access_repository=repository,
                 settings=settings,
             )
             handler = AsyncMock(return_value="ok")
@@ -463,53 +470,51 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             # Allowed ID passes immediately
             allowed_msg = MagicMock(spec=bot_module.Message)
             allowed_msg.answer = AsyncMock()
-            res = await mw(handler, allowed_msg, {"event_from_user": SimpleNamespace(id=111111)})
+            res = await mw(
+                handler,
+                allowed_msg,
+                {"event_from_user": SimpleNamespace(id=111111, username="admin")},
+            )
             self.assertEqual(res, "ok")
             handler.assert_awaited_once()
 
-            # Unknown user gets the riddle on /start
+            # /start is passed to the onboarding handler
             handler.reset_mock()
             start_msg = MagicMock(spec=bot_module.Message)
             start_msg.text = "/start"
             start_msg.answer = AsyncMock()
-            res = await mw(handler, start_msg, {"event_from_user": SimpleNamespace(id=999999)})
-            self.assertIsNone(res)
-            handler.assert_not_awaited()
-            start_msg.answer.assert_awaited_once_with(
-                bot_module.INTRO_TEXT,
-                reply_markup=intro_keyboard(),
-                parse_mode="HTML",
+            res = await mw(
+                handler,
+                start_msg,
+                {
+                    "event_from_user": SimpleNamespace(
+                        id=999999, username="new_user"
+                    )
+                },
             )
+            self.assertEqual(res, "ok")
+            handler.assert_awaited_once()
 
-            # Authorization button starts the existing riddle flow
+            # Access callbacks are also passed to onboarding handlers
+            handler.reset_mock()
             authorize_cb = MagicMock(spec=bot_module.CallbackQuery)
             authorize_cb.data = "access:authorize"
             authorize_cb.from_user = SimpleNamespace(id=999999)
             authorize_cb.answer = AsyncMock()
             authorize_cb.message = MagicMock()
             authorize_cb.message.answer = AsyncMock()
-            await mw(
+            res = await mw(
                 handler,
                 authorize_cb,
-                {"event_from_user": SimpleNamespace(id=999999)},
+                {
+                    "event_from_user": SimpleNamespace(
+                        id=999999, username="new_user"
+                    )
+                },
             )
-            authorize_cb.answer.assert_awaited_once_with()
-            authorize_cb.message.answer.assert_awaited_once_with(bot_module.RIDDLE_TEXT)
-
-            # Correct riddle answer grants persistent access and sends welcome menu
-            answer_msg = MagicMock(spec=bot_module.Message)
-            answer_msg.text = "Ананас"
-            answer_msg.answer = AsyncMock()
-            answer_msg.answer_photo = AsyncMock()
-            await mw(handler, answer_msg, {"event_from_user": SimpleNamespace(id=999999)})
-            self.assertTrue(store.is_verified(999999))
-
-            # Next message passes through handler directly
-            next_msg = MagicMock(spec=bot_module.Message)
-            next_msg.answer = AsyncMock()
-            res = await mw(handler, next_msg, {"event_from_user": SimpleNamespace(id=999999)})
             self.assertEqual(res, "ok")
             handler.assert_awaited_once()
+            repository.close()
 
     async def test_welcome_photo_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -538,6 +543,91 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             msg.answer_photo.reset_mock()
             await bot_module._send_welcome(msg, _make_settings(missing_img))
             self.assertEqual(msg.answer_photo.call_args.kwargs["photo"], "cached_photo_123")
+
+    async def test_contact_and_key_onboarding_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(777001, "new_model")
+            repository.set_membership_verified(777001)
+
+            await self.state.set_state(bot_module.OnboardingStates.waiting_contact)
+            contact_message = MagicMock(spec=bot_module.Message)
+            contact_message.from_user = SimpleNamespace(
+                id=777001,
+                username="new_model",
+            )
+            contact_message.contact = SimpleNamespace(
+                user_id=777001,
+                phone_number="+79991234567",
+            )
+            contact_message.answer = AsyncMock()
+
+            await bot_module.handle_onboarding_contact(
+                contact_message,
+                self.state,
+                settings,
+                repository,
+            )
+
+            self.assertEqual(repository.get_user(777001).phone, "+79991234567")
+            self.assertIsNone(await self.state.get_state())
+
+            self.assertTrue(
+                repository.add_key(
+                    "MODEL-KEY",
+                    created_by=111111,
+                    amount=50,
+                    duration_days=30,
+                    quota=300,
+                )
+            )
+            await self.state.set_state(bot_module.OnboardingStates.waiting_key)
+            key_message = MagicMock(spec=bot_module.Message)
+            key_message.from_user = SimpleNamespace(id=777001)
+            key_message.text = "MODEL-KEY"
+            key_message.answer = AsyncMock()
+
+            await bot_module.handle_access_key(
+                key_message,
+                self.state,
+                repository,
+            )
+
+            access = repository.get_user(777001)
+            self.assertTrue(access.is_active)
+            self.assertEqual(access.quota_remaining, 300)
+            self.assertIsNone(await self.state.get_state())
+            repository.close()
+
+    async def test_foreign_contact_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(888001, "safe_user")
+            repository.set_membership_verified(888001)
+            await self.state.set_state(bot_module.OnboardingStates.waiting_contact)
+            message = MagicMock(spec=bot_module.Message)
+            message.from_user = SimpleNamespace(id=888001)
+            message.contact = SimpleNamespace(
+                user_id=999999,
+                phone_number="+79990000000",
+            )
+            message.answer = AsyncMock()
+
+            await bot_module.handle_onboarding_contact(
+                message,
+                self.state,
+                settings,
+                repository,
+            )
+
+            self.assertEqual(repository.get_user(888001).phone, "")
+            self.assertEqual(
+                await self.state.get_state(),
+                bot_module.OnboardingStates.waiting_contact.state,
+            )
+            repository.close()
 
     async def test_fast_check_awaits_background_record_resolution(self) -> None:
         import asyncio

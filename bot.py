@@ -2,33 +2,41 @@ from __future__ import annotations
 
 import asyncio
 import html
-import json
 import logging
-import os
 import re
 import secrets
 import socket
 from collections import OrderedDict
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, FSInputFile, Message, TelegramObject
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    Message,
+    ReplyKeyboardRemove,
+    TelegramObject,
+)
 
 from config import Settings, load_settings
 from keyboards import (
+    authorize_keyboard,
     comment_prompt_keyboard,
     confirm_status_keyboard,
+    contact_keyboard,
     intro_keyboard,
     main_menu_keyboard,
+    payment_keyboard,
     result_keyboard,
+    role_keyboard,
 )
+from services.access_repository import AccessRepository
 from services.intimcity import (
     MAX_COMMENT_LENGTH,
     CheckType,
@@ -42,6 +50,7 @@ from services.intimcity import (
 )
 from services.custom_emoji import load_custom_emoji_ids
 from services.gpt_analysis import GPTAnalyzer
+from services.google_sheets import GoogleSheetsCRM
 from services.parser import (
     CheckReport,
     TELEGRAM_MAX_MESSAGE_LEN,
@@ -49,7 +58,7 @@ from services.parser import (
     split_telegram_messages,
 )
 from services.void_lookup import VoidLookup
-from states import CheckStates
+from states import CheckStates, OnboardingStates
 
 logging.basicConfig(
     level=logging.INFO,
@@ -65,13 +74,6 @@ WELCOME_TEXT = (
     "Выберите тип проверки:"
 )
 
-RIDDLE_TEXT = (
-    "🔒 Для доступа к боту отгадайте загадку:\n\n"
-    "Жёлтый и сладкий внутри, в твёрдой чешуе снаружи, "
-    "с зелёным хохолком на макушке. Что это?\n\n"
-    "Напишите ответ одним словом:"
-)
-
 INTRO_TEXT = (
     "Добро пожаловать в <b>PRESIDENT SCORE</b>!\n\n"
     "Интеллектуальная система оценки рисков и анализа отзывов.\n\n"
@@ -79,7 +81,21 @@ INTRO_TEXT = (
     "обсуждения, обмен опытом и актуальная информация.\n\n"
     "<b>PRESIDENT SCHOOL</b> — образовательные материалы, практические "
     "рекомендации и основы личной безопасности.\n\n"
-    "Для продолжения авторизуйтесь в боте."
+    "Чтобы начать пользоваться ботом, подпишитесь на PRESIDENT FORUM "
+    "и нажмите «Проверить подписку»."
+)
+
+CONTACT_TEXT = (
+    "Давайте познакомимся.\n\n"
+    "Информация полностью конфиденциальна и используется только для "
+    "авторизации и учёта подписки.\n\n"
+    "Нажмите кнопку ниже, чтобы поделиться своим номером телефона."
+)
+
+PAYMENT_TEXT = (
+    "Контакт подтверждён.\n\n"
+    "Доступ на 30 дней включает 300 запросов и стоит $50.\n"
+    "Напишите администратору, оплатите доступ и получите одноразовый ключ."
 )
 
 MAX_ACTIVE_CONTEXTS = 50
@@ -127,57 +143,41 @@ class ActiveCheckStore:
         self._items.pop(token, None)
 
 
-class AccessStore:
-    """Stores numeric Telegram IDs that passed the access riddle."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        self._verified_ids: set[int] = self._load()
-
-    def _load(self) -> set[int]:
-        if not self._path.exists():
-            return set()
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return {int(x) for x in data if isinstance(x, int)}
-        except (OSError, ValueError, TypeError):
-            pass
-        return set()
-
-    def is_verified(self, user_id: int) -> bool:
-        return user_id in self._verified_ids
-
-    def grant(self, user_id: int) -> None:
-        self._verified_ids.add(user_id)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(
-            json.dumps(sorted(self._verified_ids)),
-            encoding="utf-8",
-        )
-        try:
-            os.chmod(self._path, 0o600)
-        except OSError:
-            pass
-
-
 class AllowedUsersMiddleware(BaseMiddleware):
-    """Grants access to ALLOWED_USER_IDS immediately and to others after solving the riddle."""
+    """Allows admins, active subscribers and the onboarding flow."""
 
     def __init__(
         self,
         allowed_user_ids: frozenset[int],
-        access_store: AccessStore,
-        access_answer: str,
+        access_repository: AccessRepository,
         settings: Settings,
     ) -> None:
         self._allowed_user_ids = allowed_user_ids
-        self._access_store = access_store
-        self._access_answer = access_answer.strip().lower()
+        self._access_repository = access_repository
         self._settings = settings
+        self._membership_cache: dict[int, tuple[float, bool]] = {}
 
-    def _has_access(self, user_id: int) -> bool:
-        return user_id in self._allowed_user_ids or self._access_store.is_verified(user_id)
+    async def _is_channel_member(self, bot: Bot, user_id: int) -> bool:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        cached = self._membership_cache.get(user_id)
+        if cached and now - cached[0] < 300:
+            return cached[1]
+        try:
+            member = await bot.get_chat_member(
+                chat_id=self._settings.required_channel_id,
+                user_id=user_id,
+            )
+            status = str(member.status)
+            allowed = status in {"member", "administrator", "creator"}
+        except Exception as exc:
+            logger.warning("Channel membership check failed (%s).", type(exc).__name__)
+            allowed = False
+        self._membership_cache[user_id] = (now, allowed)
+        return allowed
+
+    def invalidate_membership(self, user_id: int) -> None:
+        self._membership_cache.pop(user_id, None)
 
     async def __call__(
         self,
@@ -188,37 +188,73 @@ class AllowedUsersMiddleware(BaseMiddleware):
         user = data.get("event_from_user")
         if user is None:
             return None
+        self._access_repository.touch_user(user.id, user.username)
 
-        if self._has_access(user.id):
+        if user.id in self._allowed_user_ids:
             return await handler(event, data)
 
-        if isinstance(event, CallbackQuery):
-            if event.data == "access:authorize":
-                await event.answer()
+        access = self._access_repository.get_user(user.id)
+        if access and access.is_active:
+            if access.status == "legacy":
+                return await handler(event, data)
+            bot = data.get("bot")
+            if isinstance(bot, Bot) and await self._is_channel_member(bot, user.id):
+                if not access.role:
+                    if isinstance(event, CallbackQuery) and (
+                        event.data or ""
+                    ).startswith("access:"):
+                        return await handler(event, data)
+                    if isinstance(event, Message):
+                        state = data.get("state")
+                        current_state = (
+                            await state.get_state() if state is not None else None
+                        )
+                        if (event.text or "").strip() == "/start" or (
+                            current_state
+                            and current_state.startswith("OnboardingStates:")
+                        ):
+                            return await handler(event, data)
+                        await event.answer(
+                            "Сначала выберите, кто вы:",
+                            reply_markup=role_keyboard(),
+                        )
+                        return None
+                    if isinstance(event, CallbackQuery):
+                        await event.answer(
+                            "Сначала выберите тип аккаунта.",
+                            show_alert=True,
+                        )
+                        if event.message:
+                            await event.message.answer(
+                                "Выберите, кто вы:",
+                                reply_markup=role_keyboard(),
+                            )
+                        return None
+                return await handler(event, data)
+            if isinstance(event, CallbackQuery):
+                await event.answer("Сначала подпишитесь на канал.", show_alert=True)
                 if event.message:
-                    await event.message.answer(RIDDLE_TEXT)
-                return None
-            await event.answer("Сначала отгадайте загадку для доступа.", show_alert=True)
+                    await _send_intro(event.message, self._settings)
+            elif isinstance(event, Message):
+                await _send_intro(event, self._settings)
+            return None
+
+        if isinstance(event, CallbackQuery):
+            if (event.data or "").startswith("access:"):
+                return await handler(event, data)
+            await event.answer("Сначала завершите авторизацию.", show_alert=True)
             if event.message:
-                await event.message.answer(RIDDLE_TEXT)
+                await _send_intro(event.message, self._settings)
             return None
 
         if isinstance(event, Message):
-            answer = (event.text or "").strip().lower()
-            if answer == self._access_answer:
-                self._access_store.grant(user.id)
-                await event.answer("✅ Верно! Доступ к боту открыт.")
-                await _send_welcome(event, self._settings)
-                return None
-
-            if answer == "/start" or not answer:
-                await event.answer(
-                    INTRO_TEXT,
-                    reply_markup=intro_keyboard(),
-                    parse_mode="HTML",
-                )
-            else:
-                await event.answer(f"❌ Неверно. Попробуйте ещё раз.\n\n{RIDDLE_TEXT}")
+            state = data.get("state")
+            current_state = await state.get_state() if state is not None else None
+            if (event.text or "").strip() == "/start" or (
+                current_state and current_state.startswith("OnboardingStates:")
+            ):
+                return await handler(event, data)
+            await _send_intro(event, self._settings)
             return None
 
         return None
@@ -279,7 +315,13 @@ def format_status_preview(status: RecordStatus, comment: str) -> str:
     )
 
 
-async def _send_welcome(target: Message, settings: Settings) -> None:
+async def _send_branded_message(
+    target: Message,
+    settings: Settings,
+    caption: str,
+    reply_markup: Any,
+    parse_mode: str | None = None,
+) -> None:
     image_path = settings.welcome_image_path
     if image_path.is_file():
         stat = image_path.stat()
@@ -290,8 +332,9 @@ async def _send_welcome(target: Message, settings: Settings) -> None:
                 try:
                     await target.answer_photo(
                         photo=cached_file_id,
-                        caption=WELCOME_TEXT,
-                        reply_markup=main_menu_keyboard(),
+                        caption=caption,
+                        reply_markup=reply_markup,
+                        parse_mode=parse_mode,
                     )
                     return
                 except TelegramBadRequest:
@@ -300,15 +343,39 @@ async def _send_welcome(target: Message, settings: Settings) -> None:
             try:
                 sent = await target.answer_photo(
                     photo=FSInputFile(image_path),
-                    caption=WELCOME_TEXT,
-                    reply_markup=main_menu_keyboard(),
+                    caption=caption,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
                 )
                 if sent and getattr(sent, "photo", None):
                     _WELCOME_PHOTO_CACHE[cache_key] = sent.photo[-1].file_id
                 return
             except (OSError, TelegramBadRequest):
                 logger.warning("Welcome image could not be sent; falling back to text.")
-    await target.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
+    await target.answer(
+        caption,
+        reply_markup=reply_markup,
+        parse_mode=parse_mode,
+    )
+
+
+async def _send_welcome(target: Message, settings: Settings) -> None:
+    await _send_branded_message(
+        target,
+        settings,
+        WELCOME_TEXT,
+        main_menu_keyboard(),
+    )
+
+
+async def _send_intro(target: Message, settings: Settings) -> None:
+    await _send_branded_message(
+        target,
+        settings,
+        INTRO_TEXT,
+        intro_keyboard(settings.required_channel_url),
+        parse_mode="HTML",
+    )
 
 
 async def _resolve_record_background(
@@ -443,9 +510,349 @@ async def cmd_start(
     message: Message,
     state: FSMContext,
     settings: Settings,
+    access_repository: AccessRepository,
 ) -> None:
     await state.clear()
+    user_id = message.from_user.id if message.from_user else 0
+    access = access_repository.get_user(user_id)
+    if user_id in settings.allowed_user_ids or (
+        access and access.is_active and access.role
+    ):
+        await _send_welcome(message, settings)
+    elif access and access.is_active:
+        await message.answer(
+            "Доступ активирован. Выберите, кто вы:",
+            reply_markup=role_keyboard(),
+        )
+    else:
+        await _send_intro(message, settings)
+
+
+@router.callback_query(F.data == "access:check_subscription")
+async def cb_check_subscription(
+    callback: CallbackQuery,
+    bot: Bot,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    try:
+        member = await bot.get_chat_member(
+            chat_id=settings.required_channel_id,
+            user_id=callback.from_user.id,
+        )
+        subscribed = str(member.status) in {"member", "administrator", "creator"}
+    except Exception:
+        logger.warning("Could not verify required channel membership.")
+        subscribed = False
+    if not subscribed:
+        await callback.answer(
+            "Подписка не найдена. Подпишитесь и попробуйте снова.",
+            show_alert=True,
+        )
+        return
+    access_repository.set_membership_verified(callback.from_user.id)
+    await callback.answer("Подписка подтверждена.")
+    if callback.message:
+        await callback.message.answer(
+            "Подписка подтверждена. Можно продолжить авторизацию.",
+            reply_markup=authorize_keyboard(),
+        )
+
+
+@router.callback_query(F.data == "access:authorize")
+async def cb_authorize(
+    callback: CallbackQuery,
+    state: FSMContext,
+    access_repository: AccessRepository,
+) -> None:
+    access = access_repository.get_user(callback.from_user.id)
+    if not access or not access.membership_verified:
+        await callback.answer("Сначала проверьте подписку.", show_alert=True)
+        return
+    await state.set_state(OnboardingStates.waiting_contact)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            CONTACT_TEXT,
+            reply_markup=contact_keyboard(),
+        )
+
+
+@router.message(OnboardingStates.waiting_contact)
+async def handle_onboarding_contact(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    contact = message.contact
+    if (
+        contact is None
+        or not message.from_user
+        or contact.user_id != message.from_user.id
+    ):
+        await message.answer(
+            "Нужно отправить именно свой контакт кнопкой ниже.",
+            reply_markup=contact_keyboard(),
+        )
+        return
+    phone = validate_phone(contact.phone_number)
+    if not phone:
+        await message.answer("Telegram передал некорректный номер. Попробуйте ещё раз.")
+        return
+    if not access_repository.set_contact(message.from_user.id, phone):
+        await message.answer(
+            "Этот номер уже привязан к другому аккаунту. "
+            "Напишите администратору для проверки.",
+            reply_markup=payment_keyboard(settings.admin_contact_url),
+        )
+        await state.clear()
+        return
+    await state.clear()
+    await message.answer(
+        PAYMENT_TEXT,
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    await message.answer(
+        "После оплаты нажмите «Ввести ключ».",
+        reply_markup=payment_keyboard(settings.admin_contact_url),
+    )
+
+
+@router.callback_query(F.data == "access:enter_key")
+async def cb_enter_key(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(OnboardingStates.waiting_key)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            "Введите одноразовый ключ, полученный у администратора:"
+        )
+
+
+@router.message(OnboardingStates.waiting_key)
+async def handle_access_key(
+    message: Message,
+    state: FSMContext,
+    access_repository: AccessRepository,
+) -> None:
+    if not message.from_user:
+        return
+    result = access_repository.activate_key(
+        message.from_user.id,
+        message.text or "",
+    )
+    if not result.ok:
+        await message.answer(f"{result.message}\nПроверьте ключ и отправьте снова.")
+        return
+    await state.clear()
+    await message.answer(
+        f"Ключ активирован: 30 дней, {result.quota} запросов.\n\n"
+        "Теперь выберите, кто вы:",
+        reply_markup=role_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "access:role:model")
+async def cb_role_model(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(OnboardingStates.waiting_model_comment)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            "Расскажите кратко о себе или отправьте «-», чтобы пропустить:"
+        )
+
+
+@router.callback_query(F.data == "access:role:agency")
+async def cb_role_agency(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(OnboardingStates.waiting_agency_website)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
+        )
+
+
+async def _finish_onboarding(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+    crm: GoogleSheetsCRM,
+    *,
+    role: str,
+    comment: str = "",
+    website: str = "",
+) -> None:
+    if not message.from_user:
+        return
+    access_repository.set_profile(
+        message.from_user.id,
+        role,
+        comment=comment,
+        website=website,
+    )
+    await state.clear()
+    access = access_repository.get_user(message.from_user.id)
+    for admin_id in settings.allowed_user_ids:
+        try:
+            await message.bot.send_message(
+                admin_id,
+                "Новая авторизация PRESIDENT SCORE\n"
+                f"Telegram: @{message.from_user.username or 'нет'} "
+                f"({message.from_user.id})\n"
+                f"Телефон: {access.phone if access else 'нет'}\n"
+                f"Тип: {'Модель' if role == 'model' else 'Агентство'}\n"
+                f"Сайт: {website or 'нет'}\n"
+                f"Комментарий: {comment or 'нет'}",
+            )
+        except Exception:
+            logger.warning("Could not notify admin %s.", admin_id)
+    asyncio.create_task(crm.sync_pending(access_repository))
+    await message.answer("Авторизация завершена. Доступ к боту открыт.")
     await _send_welcome(message, settings)
+
+
+@router.message(OnboardingStates.waiting_model_comment)
+async def handle_model_comment(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+    crm: GoogleSheetsCRM,
+) -> None:
+    comment = (message.text or "").strip()
+    if comment == "-":
+        comment = ""
+    await _finish_onboarding(
+        message,
+        state,
+        settings,
+        access_repository,
+        crm,
+        role="model",
+        comment=comment[:500],
+    )
+
+
+@router.message(OnboardingStates.waiting_agency_website)
+async def handle_agency_website(
+    message: Message,
+    state: FSMContext,
+) -> None:
+    website = (message.text or "").strip()
+    if not re.fullmatch(r"https?://\S+", website):
+        await message.answer("Отправьте полную ссылку, начинающуюся с http:// или https://")
+        return
+    await state.update_data(agency_website=website[:500])
+    await state.set_state(OnboardingStates.waiting_agency_comment)
+    await message.answer(
+        "Добавьте комментарий об агентстве или отправьте «-», чтобы пропустить:"
+    )
+
+
+@router.message(OnboardingStates.waiting_agency_comment)
+async def handle_agency_comment(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+    crm: GoogleSheetsCRM,
+) -> None:
+    data = await state.get_data()
+    comment = (message.text or "").strip()
+    if comment == "-":
+        comment = ""
+    await _finish_onboarding(
+        message,
+        state,
+        settings,
+        access_repository,
+        crm,
+        role="agency",
+        website=str(data.get("agency_website") or ""),
+        comment=comment[:500],
+    )
+
+
+@router.message(Command("addkey"))
+async def cmd_add_key(
+    message: Message,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3 or parts[1].lower() != "paid":
+        await message.answer(
+            "Формат: /addkey paid КЛЮЧ [СУММА] [ДНИ] [ЛИМИТ]\n"
+            "По умолчанию: $50, 30 дней, 300 запросов."
+        )
+        return
+    try:
+        amount = float(parts[3]) if len(parts) > 3 else 50
+        days = int(parts[4]) if len(parts) > 4 else 30
+        quota = int(parts[5]) if len(parts) > 5 else 300
+    except ValueError:
+        await message.answer("Сумма, дни и лимит должны быть числами.")
+        return
+    created = access_repository.add_key(
+        parts[2],
+        created_by=message.from_user.id,
+        amount=amount,
+        duration_days=days,
+        quota=quota,
+    )
+    await message.answer(
+        "Ключ зарегистрирован и готов к выдаче."
+        if created
+        else "Ключ уже существует или параметры некорректны."
+    )
+
+
+@router.message(Command("access"))
+async def cmd_access_status(
+    message: Message,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /access TELEGRAM_ID")
+        return
+    access = access_repository.get_user(int(parts[1]))
+    if access is None:
+        await message.answer("Пользователь не найден.")
+        return
+    remaining = (
+        "без лимита"
+        if access.quota_remaining is None
+        else str(access.quota_remaining)
+    )
+    await message.answer(
+        f"Статус: {access.status}\n"
+        f"Доступ до: {access.access_until or 'бессрочно/не активен'}\n"
+        f"Осталось запросов: {remaining}\n"
+        f"Выручка: ${access.revenue:.2f}"
+    )
+
+
+@router.message(Command("revoke"))
+async def cmd_revoke_access(
+    message: Message,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /revoke TELEGRAM_ID")
+        return
+    revoked = access_repository.revoke(int(parts[1]))
+    await message.answer("Доступ отозван." if revoked else "Пользователь не найден.")
 
 
 @router.callback_query(F.data == "action:main_menu")
@@ -487,6 +894,9 @@ async def handle_phone_input(
     state: FSMContext,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
+    settings: Settings,
+    access_repository: AccessRepository,
+    crm: GoogleSheetsCRM,
     secondary_lookup: VoidLookup | None = None,
     gpt_analyzer: GPTAnalyzer | None = None,
 ) -> None:
@@ -497,6 +907,18 @@ async def handle_phone_input(
             "Введите номер в формате +79991234567:"
         )
         return
+    if (
+        message.from_user
+        and message.from_user.id not in settings.allowed_user_ids
+        and not access_repository.consume_request(message.from_user.id)
+    ):
+        await state.clear()
+        await message.answer(
+            "Доступ закончился или исчерпан лимит запросов. Продлите подписку.",
+            reply_markup=payment_keyboard(settings.admin_contact_url),
+        )
+        return
+    asyncio.create_task(crm.sync_pending(access_repository))
     await _execute_check(
         message,
         state,
@@ -515,6 +937,9 @@ async def handle_telegram_id_input(
     state: FSMContext,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
+    settings: Settings,
+    access_repository: AccessRepository,
+    crm: GoogleSheetsCRM,
 ) -> None:
     telegram_id = validate_telegram_id(message.text or "")
     if telegram_id is None:
@@ -524,6 +949,18 @@ async def handle_telegram_id_input(
             "Узнать Telegram ID можно через @username_to_id_bot"
         )
         return
+    if (
+        message.from_user
+        and message.from_user.id not in settings.allowed_user_ids
+        and not access_repository.consume_request(message.from_user.id)
+    ):
+        await state.clear()
+        await message.answer(
+            "Доступ закончился или исчерпан лимит запросов. Продлите подписку.",
+            reply_markup=payment_keyboard(settings.admin_contact_url),
+        )
+        return
+    asyncio.create_task(crm.sync_pending(access_repository))
     await _execute_check(
         message, state, intimcity, active_checks, CheckType.TELEGRAM, telegram_id
     )
@@ -888,12 +1325,18 @@ async def run_bot(settings: Settings) -> None:
     bot = Bot(token=settings.bot_token, session=session)
     dp = Dispatcher(storage=MemoryStorage())
 
-    access_store = AccessStore(settings.verified_users_path)
+    access_repository = AccessRepository(settings.access_db_path)
+    imported = access_repository.import_legacy(settings.verified_users_path)
+    if imported:
+        logger.info("Imported %d legacy users into access database.", imported)
     middleware = AllowedUsersMiddleware(
         allowed_user_ids=settings.allowed_user_ids,
-        access_store=access_store,
-        access_answer=settings.access_answer,
+        access_repository=access_repository,
         settings=settings,
+    )
+    crm = GoogleSheetsCRM(
+        settings.google_spreadsheet_id,
+        settings.google_service_account_json_b64,
     )
     secondary_lookup = VoidLookup(settings.void_api_token)
     gpt_analyzer = GPTAnalyzer(settings.openai_api_key, settings.openai_model)
@@ -908,8 +1351,11 @@ async def run_bot(settings: Settings) -> None:
     dp["settings"] = settings
     dp["secondary_lookup"] = secondary_lookup
     dp["gpt_analyzer"] = gpt_analyzer
+    dp["access_repository"] = access_repository
+    dp["crm"] = crm
 
     warmup_task: asyncio.Task[None] | None = None
+    crm_sync_task: asyncio.Task[None] | None = None
 
     async def _warmup_intimcity() -> None:
         try:
@@ -918,15 +1364,27 @@ async def run_bot(settings: Settings) -> None:
         except Exception:
             logger.warning("Background IntimCity warmup did not complete; will connect on first check.")
 
+    async def _crm_sync_loop() -> None:
+        while True:
+            try:
+                await crm.sync_pending(access_repository)
+            except Exception:
+                logger.warning("Background CRM sync failed.")
+            await asyncio.sleep(60)
+
     async def on_startup() -> None:
-        nonlocal warmup_task
+        nonlocal warmup_task, crm_sync_task
         gpt_analyzer.set_custom_emoji_ids(await load_custom_emoji_ids(bot))
         warmup_task = asyncio.create_task(_warmup_intimcity())
+        crm_sync_task = asyncio.create_task(_crm_sync_loop())
 
     async def on_shutdown() -> None:
         if warmup_task is not None and not warmup_task.done():
             warmup_task.cancel()
+        if crm_sync_task is not None and not crm_sync_task.done():
+            crm_sync_task.cancel()
         await intimcity.close()
+        access_repository.close()
 
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)

@@ -1,21 +1,22 @@
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 
-def intro_keyboard() -> InlineKeyboardMarkup:
+def intro_keyboard(
+    channel_url: str = "https://t.me/+sKrL8ukXGHViMjQy",
+) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="Авторизоваться",
-                    callback_data="access:authorize",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="PRESIDENT FORUM ↗",
-                    url="https://t.me/+sKrL8ukXGHVjMjQy",
+                    text="Подписаться на PRESIDENT FORUM ↗",
+                    url=channel_url,
                 )
             ],
             [
@@ -24,6 +25,72 @@ def intro_keyboard() -> InlineKeyboardMarkup:
                     url="https://presidentmodel.io/forum/#qa",
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    text="Проверить подписку",
+                    callback_data="access:check_subscription",
+                )
+            ],
+        ]
+    )
+
+
+def authorize_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Хочу использовать бота",
+                    callback_data="access:authorize",
+                )
+            ]
+        ]
+    )
+
+
+def contact_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text="Поделиться номером телефона",
+                    request_contact=True,
+                )
+            ]
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+        input_field_placeholder="Отправьте свой контакт",
+    )
+
+
+def payment_keyboard(admin_url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Оплатить $50", url=admin_url)],
+            [
+                InlineKeyboardButton(
+                    text="Ввести ключ",
+                    callback_data="access:enter_key",
+                )
+            ],
+        ]
+    )
+
+
+def role_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Модель",
+                    callback_data="access:role:model",
+                ),
+                InlineKeyboardButton(
+                    text="Агентство",
+                    callback_data="access:role:agency",
+                ),
+            ]
         ]
     )
 

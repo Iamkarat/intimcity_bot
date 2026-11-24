@@ -49,6 +49,12 @@ class Settings:
     welcome_image_path: Path
     openai_api_key: str = ""
     openai_model: str = "gpt-5-mini"
+    required_channel_id: int = -1004454074483
+    required_channel_url: str = "https://t.me/+sKrL8ukXGHViMjQy"
+    admin_contact_url: str = "https://t.me/Video_lifeee"
+    access_db_path: Path = BASE_DIR / ".browser_state" / "access.sqlite3"
+    google_spreadsheet_id: str = ""
+    google_service_account_json_b64: str = ""
 
     def __repr__(self) -> str:
         return (
@@ -126,4 +132,19 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip() or "gpt-5-mini",
+        required_channel_id=int(
+            os.getenv("REQUIRED_CHANNEL_ID", "-1004454074483").strip()
+            or "-1004454074483"
+        ),
+        required_channel_url=os.getenv(
+            "REQUIRED_CHANNEL_URL", "https://t.me/+sKrL8ukXGHViMjQy"
+        ).strip(),
+        admin_contact_url=os.getenv(
+            "ADMIN_CONTACT_URL", "https://t.me/Video_lifeee"
+        ).strip(),
+        access_db_path=session_dir / "access.sqlite3",
+        google_spreadsheet_id=os.getenv("GOOGLE_SPREADSHEET_ID", "").strip(),
+        google_service_account_json_b64=os.getenv(
+            "GOOGLE_SERVICE_ACCOUNT_JSON_B64", ""
+        ).strip(),
     )

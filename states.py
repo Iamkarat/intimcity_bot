@@ -6,3 +6,11 @@ class CheckStates(StatesGroup):
     waiting_telegram_id = State()
     waiting_status_comment = State()
     confirming_status = State()
+
+
+class OnboardingStates(StatesGroup):
+    waiting_contact = State()
+    waiting_key = State()
+    waiting_model_comment = State()
+    waiting_agency_website = State()
+    waiting_agency_comment = State()
