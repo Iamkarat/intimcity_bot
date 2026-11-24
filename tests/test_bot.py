@@ -54,20 +54,16 @@ def _make_settings(welcome_image_path: Path) -> Settings:
 
 
 class TestParserAndFormatting(unittest.TestCase):
-    def test_compact_card_and_full_void_report_are_separate(self) -> None:
+    def test_compact_card_does_not_include_full_void_report(self) -> None:
         compact = bot_module.format_combined_report(
             "17 проверок всего",
             "📑 <b>Основные данные</b>\n<b>Рейтинг: 85% 🟡</b>",
-        )
-        full = bot_module.format_full_void_report(
-            "🗂 <b>Источник 1</b>\n• <b>ФИО:</b> Иванов Иван"
         )
 
         self.assertIn("17 проверок всего", compact)
         self.assertIn("Рейтинг: 85%", compact)
         self.assertNotIn("Источник 1", compact)
-        self.assertIn("<b>Полный отчёт VOID API</b>", full)
-        self.assertIn("Источник 1", full)
+        self.assertNotIn("Полный отчёт VOID API", compact)
 
     def test_exact_prompt_example_counts(self) -> None:
         payload = {

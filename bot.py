@@ -47,7 +47,7 @@ from services.parser import (
     format_check_report,
     split_telegram_messages,
 )
-from services.void_lookup import SOURCE_NAME, VoidLookup
+from services.void_lookup import VoidLookup
 from states import CheckStates
 
 logging.basicConfig(
@@ -244,10 +244,6 @@ def format_combined_report(
     return "\n\n".join(sections)
 
 
-def format_full_void_report(lookup_text: str) -> str:
-    return f"<b>Полный отчёт {html.escape(SOURCE_NAME)}</b>\n\n{lookup_text}"
-
-
 def format_status_preview(status: RecordStatus, comment: str) -> str:
     status_line = (
         f"{status.label} (Лёгкий гемор — Другое)"
@@ -414,14 +410,6 @@ async def _execute_check(
             )
         if ctx is not None:
             ctx.result_message_id = last_msg.message_id
-
-    if lookup_text is not None:
-        full_report = format_full_void_report(lookup_text)
-        for chunk in split_telegram_messages(
-            full_report,
-            max_len=TELEGRAM_MAX_MESSAGE_LEN,
-        ):
-            await message.answer(chunk, parse_mode="HTML")
 
     # Resolve record_id in background after user already received the result
     if ctx is not None:
