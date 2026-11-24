@@ -54,6 +54,24 @@ class TestAccessRepository(unittest.TestCase):
 
         self.assertFalse(self.repository.set_contact(2002, "+79990000003"))
 
+    def test_individual_key_only_works_for_assigned_user(self) -> None:
+        self._prepare_user(2101, "+79990000011")
+        self._prepare_user(2102, "+79990000012")
+        self.assertTrue(
+            self.repository.add_key(
+                "SECURE-ONE",
+                created_by=1,
+                assigned_to=2101,
+            )
+        )
+
+        wrong_user = self.repository.activate_key(2102, "SECURE-ONE")
+        right_user = self.repository.activate_key(2101, "SECURE-ONE")
+
+        self.assertFalse(wrong_user.ok)
+        self.assertIn("другого пользователя", wrong_user.message)
+        self.assertTrue(right_user.ok)
+
     def test_quota_is_consumed_and_stops_at_limit(self) -> None:
         self._prepare_user(3001, "+79990000004")
         self.repository.add_key(

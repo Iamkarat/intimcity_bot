@@ -600,6 +600,30 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.state.get_state())
             repository.close()
 
+    async def test_admin_generates_key_bound_to_application_user(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(777002, "paid_user")
+            repository.set_contact(777002, "+79991234568")
+
+            admin_message = MagicMock(spec=bot_module.Message)
+            admin_message.from_user = SimpleNamespace(id=111111)
+            admin_message.text = "/genkey 777002"
+            admin_message.answer = AsyncMock()
+
+            await bot_module.cmd_generate_key(
+                admin_message,
+                settings,
+                repository,
+            )
+
+            response = admin_message.answer.call_args.args[0]
+            raw_key = response.split("Ключ: <code>", 1)[1].split("</code>", 1)[0]
+            self.assertTrue(raw_key.startswith("PSC-"))
+            self.assertTrue(repository.activate_key(777002, raw_key).ok)
+            repository.close()
+
     async def test_foreign_contact_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir) / "welcome.jpg")

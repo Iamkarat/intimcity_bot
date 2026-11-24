@@ -610,8 +610,11 @@ async def handle_onboarding_contact(
         return
     await state.clear()
     await message.answer(
-        PAYMENT_TEXT,
+        f"{PAYMENT_TEXT}\n\n"
+        f"Ваш ID заявки: <code>{message.from_user.id}</code>\n"
+        "Отправьте этот ID администратору после оплаты.",
         reply_markup=ReplyKeyboardRemove(),
+        parse_mode="HTML",
     )
     await message.answer(
         "После оплаты нажмите «Ввести ключ».",
@@ -774,8 +777,8 @@ async def handle_agency_comment(
     )
 
 
-@router.message(Command("addkey"))
-async def cmd_add_key(
+@router.message(Command("genkey"))
+async def cmd_generate_key(
     message: Message,
     settings: Settings,
     access_repository: AccessRepository,
@@ -783,30 +786,64 @@ async def cmd_add_key(
     if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
         return
     parts = (message.text or "").split()
-    if len(parts) < 3 or parts[1].lower() != "paid":
+    if len(parts) < 2 or not parts[1].isdigit():
         await message.answer(
-            "Формат: /addkey paid КЛЮЧ [СУММА] [ДНИ] [ЛИМИТ]\n"
+            "Формат: /genkey TELEGRAM_ID [СУММА] [ДНИ] [ЛИМИТ]\n"
             "По умолчанию: $50, 30 дней, 300 запросов."
         )
         return
+    target_id = int(parts[1])
+    target = access_repository.get_user(target_id)
+    if target is None or not target.phone:
+        await message.answer(
+            "Заявка не найдена. Пользователь должен сначала подписаться "
+            "и отправить свой контакт боту."
+        )
+        return
     try:
-        amount = float(parts[3]) if len(parts) > 3 else 50
-        days = int(parts[4]) if len(parts) > 4 else 30
-        quota = int(parts[5]) if len(parts) > 5 else 300
+        amount = float(parts[2]) if len(parts) > 2 else 50
+        days = int(parts[3]) if len(parts) > 3 else 30
+        quota = int(parts[4]) if len(parts) > 4 else 300
     except ValueError:
         await message.answer("Сумма, дни и лимит должны быть числами.")
         return
-    created = access_repository.add_key(
-        parts[2],
-        created_by=message.from_user.id,
-        amount=amount,
-        duration_days=days,
-        quota=quota,
-    )
+    raw_key = ""
+    for _ in range(5):
+        candidate = f"PSC-{secrets.token_urlsafe(24)}"
+        if access_repository.add_key(
+            candidate,
+            created_by=message.from_user.id,
+            assigned_to=target_id,
+            amount=amount,
+            duration_days=days,
+            quota=quota,
+        ):
+            raw_key = candidate
+            break
+    if not raw_key:
+        await message.answer("Не удалось создать ключ. Попробуйте ещё раз.")
+        return
     await message.answer(
-        "Ключ зарегистрирован и готов к выдаче."
-        if created
-        else "Ключ уже существует или параметры некорректны."
+        "Индивидуальный одноразовый ключ создан.\n\n"
+        f"Пользователь: <code>{target_id}</code>\n"
+        f"Ключ: <code>{html.escape(raw_key)}</code>\n"
+        f"Условия: ${amount:g}, {days} дней, {quota} запросов.\n\n"
+        "Ключ сработает только для этого Telegram ID.",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("addkey"))
+async def cmd_add_key(
+    message: Message,
+    settings: Settings,
+) -> None:
+    if not message.from_user or message.from_user.id not in settings.allowed_user_ids:
+        return
+    await message.answer(
+        "Ручные ключи отключены.\n"
+        "Создайте защищённый индивидуальный ключ командой:\n"
+        "/genkey TELEGRAM_ID"
     )
 
 

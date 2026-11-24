@@ -111,6 +111,7 @@ class AccessRepository:
                 amount REAL NOT NULL,
                 created_by INTEGER NOT NULL,
                 created_at TEXT NOT NULL,
+                assigned_to INTEGER,
                 used_by INTEGER,
                 used_at TEXT
             );
@@ -124,6 +125,12 @@ class AccessRepository:
             );
             """
         )
+        key_columns = {
+            str(row["name"])
+            for row in self._db.execute("PRAGMA table_info(access_keys)").fetchall()
+        }
+        if "assigned_to" not in key_columns:
+            self._db.execute("ALTER TABLE access_keys ADD COLUMN assigned_to INTEGER")
 
     def _queue_sync(self, telegram_id: int) -> None:
         self._db.execute(
@@ -212,17 +219,25 @@ class AccessRepository:
         raw_key: str,
         *,
         created_by: int,
+        assigned_to: int | None = None,
         amount: float = 50,
         duration_days: int = 30,
         quota: int = 300,
     ) -> bool:
-        if not raw_key.strip() or duration_days <= 0 or quota <= 0 or amount < 0:
+        if (
+            not raw_key.strip()
+            or duration_days <= 0
+            or quota <= 0
+            or amount < 0
+            or (assigned_to is not None and assigned_to <= 0)
+        ):
             return False
         cursor = self._db.execute(
             """
             INSERT OR IGNORE INTO access_keys(
-                key_hash, kind, duration_days, quota, amount, created_by, created_at
-            ) VALUES (?, 'paid', ?, ?, ?, ?, ?)
+                key_hash, kind, duration_days, quota, amount, created_by,
+                created_at, assigned_to
+            ) VALUES (?, 'paid', ?, ?, ?, ?, ?, ?)
             """,
             (
                 _key_hash(raw_key),
@@ -231,6 +246,7 @@ class AccessRepository:
                 amount,
                 created_by,
                 _iso(),
+                assigned_to,
             ),
         )
         return cursor.rowcount == 1
@@ -248,6 +264,15 @@ class AccessRepository:
             if row is None:
                 self._db.execute("ROLLBACK")
                 return ActivationResult(False, "Ключ не найден.")
+            if (
+                row["assigned_to"] is not None
+                and int(row["assigned_to"]) != telegram_id
+            ):
+                self._db.execute("ROLLBACK")
+                return ActivationResult(
+                    False,
+                    "Этот ключ выпущен для другого пользователя.",
+                )
             if row["used_by"] is not None:
                 self._db.execute("ROLLBACK")
                 return ActivationResult(False, "Этот ключ уже использован.")
