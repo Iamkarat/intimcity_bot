@@ -562,6 +562,8 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 phone_number="+79991234567",
             )
             contact_message.answer = AsyncMock()
+            contact_message.bot = MagicMock()
+            contact_message.bot.send_message = AsyncMock()
 
             await bot_module.handle_onboarding_contact(
                 contact_message,
@@ -572,6 +574,10 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(repository.get_user(777001).phone, "+79991234567")
             self.assertIsNone(await self.state.get_state())
+            contact_message.bot.send_message.assert_awaited_once()
+            application_text = contact_message.bot.send_message.call_args.args[1]
+            self.assertIn("Новая заявка PRESIDENT SCORE", application_text)
+            self.assertIn("Ключ: <code>PSC-", application_text)
 
             self.assertTrue(
                 repository.add_key(

@@ -72,6 +72,24 @@ class TestAccessRepository(unittest.TestCase):
         self.assertIn("другого пользователя", wrong_user.message)
         self.assertTrue(right_user.ok)
 
+    def test_reissuing_key_invalidates_previous_unused_key(self) -> None:
+        self._prepare_user(2201, "+79990000021")
+        self.repository.add_key(
+            "OLD-KEY",
+            created_by=1,
+            assigned_to=2201,
+        )
+
+        self.assertEqual(self.repository.remove_unused_keys_for_user(2201), 1)
+        self.repository.add_key(
+            "NEW-KEY",
+            created_by=1,
+            assigned_to=2201,
+        )
+
+        self.assertFalse(self.repository.activate_key(2201, "OLD-KEY").ok)
+        self.assertTrue(self.repository.activate_key(2201, "NEW-KEY").ok)
+
     def test_quota_is_consumed_and_stops_at_limit(self) -> None:
         self._prepare_user(3001, "+79990000004")
         self.repository.add_key(

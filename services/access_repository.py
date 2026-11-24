@@ -251,6 +251,16 @@ class AccessRepository:
         )
         return cursor.rowcount == 1
 
+    def remove_unused_keys_for_user(self, telegram_id: int) -> int:
+        cursor = self._db.execute(
+            """
+            DELETE FROM access_keys
+            WHERE assigned_to=? AND used_by IS NULL
+            """,
+            (telegram_id,),
+        )
+        return int(cursor.rowcount)
+
     def activate_key(self, telegram_id: int, raw_key: str) -> ActivationResult:
         user = self.get_user(telegram_id)
         if user is None or not user.phone:

@@ -378,6 +378,30 @@ async def _send_intro(target: Message, settings: Settings) -> None:
     )
 
 
+def _issue_individual_key(
+    access_repository: AccessRepository,
+    *,
+    telegram_id: int,
+    created_by: int,
+    amount: float = 50,
+    days: int = 30,
+    quota: int = 300,
+) -> str:
+    access_repository.remove_unused_keys_for_user(telegram_id)
+    for _ in range(5):
+        candidate = f"PSC-{secrets.token_urlsafe(24)}"
+        if access_repository.add_key(
+            candidate,
+            created_by=created_by,
+            assigned_to=telegram_id,
+            amount=amount,
+            duration_days=days,
+            quota=quota,
+        ):
+            return candidate
+    return ""
+
+
 async def _resolve_record_background(
     intimcity: IntimCityService,
     ctx: ActiveCheckContext,
@@ -608,11 +632,43 @@ async def handle_onboarding_contact(
         )
         await state.clear()
         return
+    raw_key = _issue_individual_key(
+        access_repository,
+        telegram_id=message.from_user.id,
+        created_by=message.from_user.id,
+    )
+    if not raw_key:
+        await state.clear()
+        await message.answer(
+            "Не удалось создать заявку. Попробуйте ещё раз или напишите администратору."
+        )
+        return
+    notification_chats = (
+        [settings.admin_notifications_chat_id]
+        if settings.admin_notifications_chat_id
+        else list(settings.allowed_user_ids)
+    )
+    for chat_id in notification_chats:
+        try:
+            await message.bot.send_message(
+                chat_id,
+                "💳 <b>Новая заявка PRESIDENT SCORE</b>\n\n"
+                f"Telegram: @{html.escape(message.from_user.username or 'нет')}\n"
+                f"Telegram ID: <code>{message.from_user.id}</code>\n"
+                f"Телефон: <code>{html.escape(phone)}</code>\n\n"
+                f"Ключ: <code>{html.escape(raw_key)}</code>\n"
+                "Тариф: $50 · 30 дней · 300 запросов\n\n"
+                "После подтверждения оплаты отправьте ключ пользователю.",
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.warning("Could not send payment application to %s.", chat_id)
     await state.clear()
     await message.answer(
         f"{PAYMENT_TEXT}\n\n"
         f"Ваш ID заявки: <code>{message.from_user.id}</code>\n"
-        "Отправьте этот ID администратору после оплаты.",
+        "Заявка и персональный ключ уже переданы администратору. "
+        "После оплаты отправьте ему этот ID.",
         reply_markup=ReplyKeyboardRemove(),
         parse_mode="HTML",
     )
@@ -812,19 +868,14 @@ async def cmd_generate_key(
     except ValueError:
         await message.answer("Сумма, дни и лимит должны быть числами.")
         return
-    raw_key = ""
-    for _ in range(5):
-        candidate = f"PSC-{secrets.token_urlsafe(24)}"
-        if access_repository.add_key(
-            candidate,
-            created_by=message.from_user.id,
-            assigned_to=target_id,
-            amount=amount,
-            duration_days=days,
-            quota=quota,
-        ):
-            raw_key = candidate
-            break
+    raw_key = _issue_individual_key(
+        access_repository,
+        telegram_id=target_id,
+        created_by=message.from_user.id,
+        amount=amount,
+        days=days,
+        quota=quota,
+    )
     if not raw_key:
         await message.answer("Не удалось создать ключ. Попробуйте ещё раз.")
         return
