@@ -25,6 +25,7 @@ from config import Settings, load_settings
 from keyboards import (
     comment_prompt_keyboard,
     confirm_status_keyboard,
+    intro_keyboard,
     main_menu_keyboard,
     result_keyboard,
 )
@@ -69,6 +70,16 @@ RIDDLE_TEXT = (
     "Жёлтый и сладкий внутри, в твёрдой чешуе снаружи, "
     "с зелёным хохолком на макушке. Что это?\n\n"
     "Напишите ответ одним словом:"
+)
+
+INTRO_TEXT = (
+    "Добро пожаловать в <b>PRESIDENT SCORE</b>!\n\n"
+    "Интеллектуальная система оценки рисков и анализа отзывов.\n\n"
+    "<b>PRESIDENT FORUM</b> — закрытое тематическое комьюнити, "
+    "обсуждения, обмен опытом и актуальная информация.\n\n"
+    "<b>PRESIDENT SCHOOL</b> — образовательные материалы, практические "
+    "рекомендации и основы личной безопасности.\n\n"
+    "Для продолжения авторизуйтесь в боте."
 )
 
 MAX_ACTIVE_CONTEXTS = 50
@@ -182,6 +193,11 @@ class AllowedUsersMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         if isinstance(event, CallbackQuery):
+            if event.data == "access:authorize":
+                await event.answer()
+                if event.message:
+                    await event.message.answer(RIDDLE_TEXT)
+                return None
             await event.answer("Сначала отгадайте загадку для доступа.", show_alert=True)
             if event.message:
                 await event.message.answer(RIDDLE_TEXT)
@@ -196,7 +212,11 @@ class AllowedUsersMiddleware(BaseMiddleware):
                 return None
 
             if answer == "/start" or not answer:
-                await event.answer(RIDDLE_TEXT)
+                await event.answer(
+                    INTRO_TEXT,
+                    reply_markup=intro_keyboard(),
+                    parse_mode="HTML",
+                )
             else:
                 await event.answer(f"❌ Неверно. Попробуйте ещё раз.\n\n{RIDDLE_TEXT}")
             return None

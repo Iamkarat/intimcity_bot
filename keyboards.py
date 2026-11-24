@@ -3,6 +3,31 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
+def intro_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Авторизоваться",
+                    callback_data="access:authorize",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="PRESIDENT FORUM ↗",
+                    url="https://t.me/+sKrL8ukXGHVjMjQy",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="PRESIDENT SCHOOL ↗",
+                    url="https://presidentmodel.io/forum/#qa",
+                )
+            ],
+        ]
+    )
+
+
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

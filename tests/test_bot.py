@@ -12,7 +12,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 import bot as bot_module
 from config import Settings
-from keyboards import main_menu_keyboard, result_keyboard
+from keyboards import intro_keyboard, main_menu_keyboard, result_keyboard
 from services.intimcity import (
     CheckType,
     IntimCityError,
@@ -394,6 +394,26 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(sanitize_site_comment("😊🔥"), "")
 
     def test_no_mamba_in_keyboards_or_enums(self) -> None:
+        intro = intro_keyboard()
+        intro_texts = [btn.text for row in intro.inline_keyboard for btn in row]
+        intro_callbacks = [
+            btn.callback_data for row in intro.inline_keyboard for btn in row
+        ]
+        intro_urls = [btn.url for row in intro.inline_keyboard for btn in row]
+        self.assertEqual(
+            intro_texts,
+            ["Авторизоваться", "PRESIDENT FORUM ↗", "PRESIDENT SCHOOL ↗"],
+        )
+        self.assertEqual(intro_callbacks, ["access:authorize", None, None])
+        self.assertEqual(
+            intro_urls,
+            [
+                None,
+                "https://t.me/+sKrL8ukXGHVjMjQy",
+                "https://presidentmodel.io/forum/#qa",
+            ],
+        )
+
         kb = main_menu_keyboard()
         texts = [btn.text for row in kb.inline_keyboard for btn in row]
         callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
@@ -455,7 +475,26 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             res = await mw(handler, start_msg, {"event_from_user": SimpleNamespace(id=999999)})
             self.assertIsNone(res)
             handler.assert_not_awaited()
-            start_msg.answer.assert_awaited_once_with(bot_module.RIDDLE_TEXT)
+            start_msg.answer.assert_awaited_once_with(
+                bot_module.INTRO_TEXT,
+                reply_markup=intro_keyboard(),
+                parse_mode="HTML",
+            )
+
+            # Authorization button starts the existing riddle flow
+            authorize_cb = MagicMock(spec=bot_module.CallbackQuery)
+            authorize_cb.data = "access:authorize"
+            authorize_cb.from_user = SimpleNamespace(id=999999)
+            authorize_cb.answer = AsyncMock()
+            authorize_cb.message = MagicMock()
+            authorize_cb.message.answer = AsyncMock()
+            await mw(
+                handler,
+                authorize_cb,
+                {"event_from_user": SimpleNamespace(id=999999)},
+            )
+            authorize_cb.answer.assert_awaited_once_with()
+            authorize_cb.message.answer.assert_awaited_once_with(bot_module.RIDDLE_TEXT)
 
             # Correct riddle answer grants persistent access and sends welcome menu
             answer_msg = MagicMock(spec=bot_module.Message)
