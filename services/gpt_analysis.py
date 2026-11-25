@@ -273,11 +273,33 @@ def _fallback_age(void_text: str) -> int | None:
 
 
 def _fallback_telegram(void_text: str) -> str | None:
-    for value in _report_field_values(void_text, "Telegram", "Логин", "Ссылка", "Telegram ID"):
+    candidates: list[str] = []
+    for value in _report_field_values(void_text, "Telegram"):
+        candidates.extend(part.strip() for part in value.split(",") if part.strip())
+    for value in _report_field_values(void_text, "Telegram ID"):
+        candidates.extend(part.strip() for part in value.split(",") if part.strip())
+    # Prefer @username / t.me links, then numeric telegram ids.
+    ranked = sorted(
+        dict.fromkeys(candidates),
+        key=lambda value: (
+            0 if value.startswith(("https://t.me/", "http://t.me/", "t.me/", "@"))
+            or re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", value)
+            else 1,
+            0 if re.fullmatch(r"\d{5,15}", value) else 1,
+            len(value),
+        ),
+    )
+    for value in ranked:
         url = _telegram_profile_url(value)
         if url:
             return url
     return None
+
+
+def _has_bad_review(report: CheckReport, evidence: dict[str, Any]) -> bool:
+    if report.reviews:
+        return True
+    return bool(evidence.get("serious_gemor"))
 
 
 def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]:
@@ -409,12 +431,21 @@ def build_rating(
     contacts_text = ", ".join(dict.fromkeys(phonebook_names)) or "Нет данных"
     document_keys = {value.casefold() for value in documents}
     nationality = _nationality_label(country)
-    telegram_url = _telegram_profile_url(str(evidence.get("telegram_url") or ""))
-    who_is_this = (
-        f'<a href="{html.escape(telegram_url, quote=True)}">Кто это ?</a>'
-        if telegram_url
-        else "Кто это ?"
-    )
+    raw_telegram = str(evidence.get("telegram_url") or "").strip()
+    telegram_url = None
+    for part in [piece.strip() for piece in raw_telegram.split(",") if piece.strip()]:
+        telegram_url = _telegram_profile_url(part)
+        if telegram_url:
+            break
+    if telegram_url is None and raw_telegram:
+        telegram_url = _telegram_profile_url(raw_telegram)
+    if telegram_url:
+        who_is_this = (
+            f'<a href="{html.escape(telegram_url, quote=True)}">Кто это ?</a>'
+        )
+    else:
+        who_is_this = "Кто это ?"
+    bad_review = _has_bad_review(report, evidence)
 
     lines = [
         f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
@@ -444,12 +475,16 @@ def build_rating(
     ]
     summary = str(evidence.get("summary") or "").strip()
     recommendation = summary or _recommendation(score)
-    lines.extend(
+    conclusion: list[str] = ["", "✍️ <b>Вывод</b>"]
+    if not bad_review:
+        conclusion.extend(
+            [
+                "Комментарий от создателя",
+                esc(CREATOR_COMMENT),
+            ]
+        )
+    conclusion.extend(
         [
-            "",
-            "✍️ <b>Вывод</b>",
-            "Комментарий от создателя",
-            esc(CREATOR_COMMENT),
             "",
             f"<i>{esc(recommendation)}</i>",
             "",
@@ -461,6 +496,7 @@ def build_rating(
             who_is_this,
         ]
     )
+    lines.extend(conclusion)
     return "\n".join(lines)
 
 

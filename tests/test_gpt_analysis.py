@@ -131,6 +131,31 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             result,
         )
 
+    def test_bad_review_hides_walter_white(self) -> None:
+        result = build_rating(
+            self._report(serious_review=True),
+            _evidence(serious_gemor=True, gemor_reason="Воровство"),
+        )
+
+        self.assertIn("✍️ <b>Вывод</b>", result)
+        self.assertNotIn("Уолтер Уайт", result)
+        self.assertNotIn("Комментарий от создателя", result)
+
+    def test_telegram_from_void_text_is_linked_on_who_is_this(self) -> None:
+        void_text = "✈️ <b>Telegram:</b> @guest_from_void"
+        evidence = _evidence()
+        evidence.pop("telegram_url", None)
+        from services.gpt_analysis import _enrich_evidence
+
+        enriched = _enrich_evidence(evidence, void_text)
+        result = build_rating(self._report(), enriched)
+
+        self.assertIn(
+            '<a href="https://t.me/guest_from_void">Кто это ?</a>',
+            result,
+        )
+
+
     def test_reference_example_scores_85(self) -> None:
         today = date.today()
         recent_dates = tuple(

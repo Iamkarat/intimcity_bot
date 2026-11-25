@@ -246,7 +246,9 @@ def _format_data(data: Any, requested_phone: str) -> str:
     region = _one_or_conflict(_collect(objects, "region"))
     country = _one_or_conflict(_collect(objects, "country"))
 
-    telegram = _confirmed_contact(groups, "telegram", ("login", "link"))
+    telegram = _confirmed_contact(
+        groups, "telegram", ("login", "link", "telegram_id")
+    )
     max_contact = _confirmed_contact(groups, "max", ("max_id", "login", "link"))
     whatsapp = _confirmed_contact(groups, "whatsapp", ("login", "link", "full_name"))
 
