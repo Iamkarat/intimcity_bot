@@ -19,6 +19,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     CallbackQuery,
     FSInputFile,
+    LinkPreviewOptions,
     Message,
     ReplyKeyboardRemove,
     TelegramObject,
@@ -68,6 +69,7 @@ logging.basicConfig(
 # Prevent third-party HTTP/aiogram logs from printing sensitive tokens or user data
 logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 logger = logging.getLogger("intimcity_bot")
+NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 WELCOME_TEXT = (
     "Здравствуйте! 👁️\n\n"
@@ -554,9 +556,18 @@ async def _execute_check(
     markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
-        await status_msg.edit_text(chunks[0], reply_markup=markup, parse_mode=parse_mode)
+        await status_msg.edit_text(
+            chunks[0],
+            reply_markup=markup,
+            parse_mode=parse_mode,
+            link_preview_options=NO_LINK_PREVIEW,
+        )
     else:
-        await status_msg.edit_text(chunks[0], parse_mode=parse_mode)
+        await status_msg.edit_text(
+            chunks[0],
+            parse_mode=parse_mode,
+            link_preview_options=NO_LINK_PREVIEW,
+        )
         last_msg = status_msg
         for idx_chunk, chunk in enumerate(chunks[1:], start=1):
             is_last = idx_chunk == len(chunks) - 1
@@ -564,6 +575,7 @@ async def _execute_check(
                 chunk,
                 reply_markup=markup if is_last else None,
                 parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
             )
         ctx.result_message_id = last_msg.message_id
 
@@ -1416,6 +1428,7 @@ async def cb_confirm_save_status(
                 text=updated_chunks[0],
                 reply_markup=final_markup,
                 parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
             )
         except TelegramBadRequest:
             logger.warning("Could not edit original result message text; sending fresh update.")
@@ -1424,6 +1437,7 @@ async def cb_confirm_save_status(
                 text=updated_chunks[0],
                 reply_markup=final_markup,
                 parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
             )
     else:
         # Remove status buttons from the previous multipart result tail and send updated summary
@@ -1442,6 +1456,7 @@ async def cb_confirm_save_status(
                 text=chunk,
                 reply_markup=final_markup if is_last else None,
                 parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
             )
 
     if callback.message:
