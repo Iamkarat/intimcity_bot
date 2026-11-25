@@ -1015,6 +1015,87 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             repository.close()
 
 
+    async def test_passing_status_asks_amount_and_stores_it(self) -> None:
+        from keyboards import premium_amount_keyboard
+
+        report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id="55501",
+        )
+        token = self.active_checks.put(
+            bot_module.ActiveCheckContext(
+                user_id=111111,
+                chat_id=100,
+                result_message_id=777,
+                report=report,
+            )
+        )
+        await self.state.set_state(CheckStates.confirming_status)
+        await self.state.update_data(
+            pending_token=token,
+            pending_status="prohod",
+            pending_comment="",
+        )
+        self.intimcity.apply_status_and_comment = AsyncMock(
+            return_value=(report, "✅ Статус сохранён: 🟢 Проходящие")
+        )
+        asks = bot_module.PremiumAskStore()
+        callback = MagicMock()
+        callback.data = "st_act:save"
+        callback.from_user = SimpleNamespace(id=111111, username="model")
+        callback.answer = AsyncMock()
+        callback.message = MagicMock()
+        callback.message.edit_text = AsyncMock()
+        callback.message.answer = AsyncMock()
+
+        await bot_module.cb_confirm_save_status(
+            callback,
+            self.state,
+            self.bot,
+            self.intimcity,
+            self.active_checks,
+            premium_asks=asks,
+        )
+
+        callback.message.answer.assert_awaited()
+        self.assertEqual(callback.message.answer.await_args.args[0], "Сколько гость оставил?")
+        ask = asks.pop(token)
+        self.assertIsNotNone(ask)
+        self.assertEqual(ask.query, "+79991112233")
+
+        keyboard = premium_amount_keyboard(token)
+        labels = [button.text for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(
+            labels,
+            ["от 1 до 30 тыс.", "от 30 до 70 тыс.", "от 70 до 100 тыс.", "Новый гость"],
+        )
+        self.assertEqual(keyboard.inline_keyboard[3][0].style, "success")
+
+        asks.put(token, ask)
+        crm = MagicMock()
+        crm.append_premium_guest = AsyncMock()
+        amount = MagicMock()
+        amount.data = f"prem:b:{token}"
+        amount.from_user = SimpleNamespace(id=111111, username="model")
+        amount.answer = AsyncMock()
+        amount.message = MagicMock()
+        amount.message.edit_text = AsyncMock()
+        amount.message.answer = AsyncMock()
+        await bot_module.cb_premium_amount(amount, self.state, asks, crm)
+        crm.append_premium_guest.assert_awaited_once_with(
+            telegram_id=111111,
+            username="model",
+            contact="+79991112233",
+            amount="от 30 до 70 тыс.",
+        )
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+        self.assertIn("Сумма записана", amount.message.edit_text.await_args.args[0])
+
+
+
 
 if __name__ == "__main__":
     unittest.main()

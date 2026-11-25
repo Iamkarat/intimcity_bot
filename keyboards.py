@@ -169,3 +169,35 @@ def confirm_status_keyboard() -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def premium_amount_keyboard(token: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="от 1 до 30 тыс.",
+                    callback_data=f"prem:a:{token}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="от 30 до 70 тыс.",
+                    callback_data=f"prem:b:{token}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="от 70 до 100 тыс.",
+                    callback_data=f"prem:c:{token}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Новый гость",
+                    callback_data=f"prem:skip:{token}",
+                    style="success",
+                )
+            ],
+        ]
+    )

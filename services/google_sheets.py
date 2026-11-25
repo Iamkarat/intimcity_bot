@@ -10,6 +10,15 @@ from services.access_repository import AccessRepository, UserAccess
 
 logger = logging.getLogger(__name__)
 
+PREMIUM_SHEET = "Премиум гости"
+PREMIUM_HEADERS = [
+    "Дата",
+    "Telegram ID",
+    "Username",
+    "Контакт гостя",
+    "Сумма",
+]
+
 HEADERS = [
     "Первое взаимодействие",
     "Telegram ID",
@@ -120,3 +129,47 @@ class GoogleSheetsCRM:
             repository.mark_synced(user.telegram_id)
             synced += 1
         return synced
+
+    def _premium_worksheet(self) -> Any:
+        cached = getattr(self, "_premium_sheet", None)
+        if cached is not None:
+            return cached
+        import gspread
+
+        credentials = json.loads(
+            base64.b64decode(self._credentials_b64).decode("utf-8")
+        )
+        client = gspread.service_account_from_dict(credentials)
+        spreadsheet = client.open_by_key(self._spreadsheet_id)
+        try:
+            worksheet = spreadsheet.worksheet(PREMIUM_SHEET)
+        except gspread.WorksheetNotFound:
+            worksheet = spreadsheet.add_worksheet(title=PREMIUM_SHEET, rows=1000, cols=10)
+        if not worksheet.row_values(1):
+            worksheet.update([PREMIUM_HEADERS], "A1:E1")
+        self._premium_sheet = worksheet
+        return worksheet
+
+    def _append_premium_sync(self, row: list[Any]) -> None:
+        self._premium_worksheet().append_row(row, value_input_option="USER_ENTERED")
+
+    async def append_premium_guest(
+        self,
+        telegram_id: int,
+        username: str,
+        contact: str,
+        amount: str,
+    ) -> None:
+        if not self.enabled:
+            raise RuntimeError("Google Sheets is not configured")
+        from datetime import datetime, timedelta, timezone
+
+        stamp = datetime.now(timezone(timedelta(hours=3))).strftime("%d.%m.%Y %H:%M")
+        row = [
+            stamp,
+            str(telegram_id),
+            f"@{username}" if username else "",
+            contact,
+            amount,
+        ]
+        await asyncio.to_thread(self._append_premium_sync, row)

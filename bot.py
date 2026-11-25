@@ -35,6 +35,7 @@ from keyboards import (
     intro_keyboard,
     main_menu_keyboard,
     payment_keyboard,
+    premium_amount_keyboard,
     result_keyboard,
     role_keyboard,
 )
@@ -151,6 +152,32 @@ class ActiveCheckStore:
     def remove(self, token: str) -> None:
         self._items.pop(token, None)
 
+
+@dataclass
+class PremiumAsk:
+    user_id: int
+    query: str
+    username: str
+
+
+class PremiumAskStore:
+    """Holds the guest contact until the amount buttons are pressed."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, PremiumAsk] = {}
+
+    def put(self, token: str, ask: PremiumAsk) -> None:
+        self._items[token] = ask
+
+    def pop(self, token: str) -> PremiumAsk | None:
+        return self._items.pop(token, None)
+
+
+PREMIUM_AMOUNTS = {
+    "a": "от 1 до 30 тыс.",
+    "b": "от 30 до 70 тыс.",
+    "c": "от 70 до 100 тыс.",
+}
 
 WAITING_SAVED_ALERT = (
     "Контакт в листе ожидания. Отметьте статус в течение 3 часов, "
@@ -1579,6 +1606,11 @@ async def cb_cancel_status(callback: CallbackQuery, state: FSMContext) -> None:
             pass
 
 
+async def _clear_status_state(state: FSMContext) -> None:
+    if await state.get_state() == CheckStates.confirming_status.state:
+        await state.clear()
+
+
 @router.callback_query(F.data == "st_act:save", CheckStates.confirming_status)
 async def cb_confirm_save_status(
     callback: CallbackQuery,
@@ -1588,6 +1620,7 @@ async def cb_confirm_save_status(
     active_checks: ActiveCheckStore,
     gpt_analyzer: GPTAnalyzer | None = None,
     access_repository: AccessRepository | None = None,
+    premium_asks: PremiumAskStore | None = None,
 ) -> None:
     data = await state.get_data()
     token = data.get("pending_token", "")
@@ -1622,6 +1655,24 @@ async def cb_confirm_save_status(
         except TelegramBadRequest:
             pass
 
+    if (
+        status == RecordStatus.PROHOD
+        and callback.message is not None
+        and premium_asks is not None
+    ):
+        premium_asks.put(
+            token,
+            PremiumAsk(
+                user_id=callback.from_user.id,
+                query=ctx.report.query,
+                username=callback.from_user.username or "",
+            ),
+        )
+        await callback.message.answer(
+            "Сколько гость оставил?",
+            reply_markup=premium_amount_keyboard(token),
+        )
+
     try:
         updated_report, status_note = await intimcity.apply_status_and_comment(
             check_type=check_type,
@@ -1638,7 +1689,7 @@ async def cb_confirm_save_status(
         IntimCityError,
     ) as exc:
         ctx.saving = False
-        await state.clear()
+        await _clear_status_state(state)
         if callback.message:
             await callback.message.edit_text(
                 f"⚠️ Не удалось сохранить статус:\n\n{hide_source_name(str(exc))}"
@@ -1646,7 +1697,7 @@ async def cb_confirm_save_status(
         return
     except Exception:
         ctx.saving = False
-        await state.clear()
+        await _clear_status_state(state)
         logger.exception("Unexpected error while saving status.")
         if callback.message:
             await callback.message.edit_text(
@@ -1660,7 +1711,7 @@ async def cb_confirm_save_status(
     if ctx.waiting_id is not None and access_repository is not None:
         access_repository.resolve_waiting_item(ctx.waiting_id)
     active_checks.remove(token)
-    await state.clear()
+    await _clear_status_state(state)
 
     final_report = updated_report or ctx.report
     updated_text = format_check_report(
@@ -1734,6 +1785,54 @@ async def cb_confirm_save_status(
             pass
 
 
+@router.callback_query(F.data.startswith("prem:"))
+async def cb_premium_amount(
+    callback: CallbackQuery,
+    state: FSMContext,
+    premium_asks: PremiumAskStore,
+    crm: GoogleSheetsCRM,
+) -> None:
+    parts = (callback.data or "").split(":", 2)
+    if len(parts) != 3:
+        await callback.answer("Некорректное действие.", show_alert=True)
+        return
+    _, band, token = parts
+    if band != "skip" and band not in PREMIUM_AMOUNTS:
+        await callback.answer("Неизвестная сумма.", show_alert=True)
+        return
+    ask = premium_asks.pop(token)
+    if ask is None or ask.user_id != callback.from_user.id:
+        await callback.answer("Этот выбор уже закрыт.", show_alert=True)
+        return
+    await callback.answer()
+    if band == "skip":
+        await state.set_state(CheckStates.waiting_phone)
+        if callback.message:
+            await callback.message.edit_text("Введите номер телефона для проверки:")
+        return
+    label = PREMIUM_AMOUNTS[band]
+    try:
+        await crm.append_premium_guest(
+            telegram_id=ask.user_id,
+            username=ask.username,
+            contact=ask.query,
+            amount=label,
+        )
+    except Exception:
+        premium_asks.put(token, ask)
+        logger.exception("Premium guest sheet write failed.")
+        if callback.message:
+            await callback.message.answer(
+                "Сумму не удалось записать в таблицу. Нажмите кнопку ещё раз."
+            )
+        return
+    await state.set_state(CheckStates.waiting_phone)
+    if callback.message:
+        await callback.message.edit_text(
+            f"Сумма записана: {label}.\n\nВведите номер телефона для проверки:"
+        )
+
+
 @router.callback_query(F.data.startswith("st_act:"))
 async def cb_stale_status_action(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
@@ -1784,6 +1883,7 @@ async def run_bot(settings: Settings) -> None:
     dp["gpt_analyzer"] = gpt_analyzer
     dp["access_repository"] = access_repository
     dp["crm"] = crm
+    dp["premium_asks"] = PremiumAskStore()
 
     warmup_task: asyncio.Task[None] | None = None
     crm_sync_task: asyncio.Task[None] | None = None
