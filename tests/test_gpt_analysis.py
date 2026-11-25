@@ -188,6 +188,17 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("<b>Рейтинг 85%</b> 🟡", result)
 
+    def test_contacts_over_five_are_collapsed_for_display(self) -> None:
+        names = [f"Имя {index}" for index in range(1, 8)]
+        result = build_rating(
+            self._report(),
+            _evidence(phonebook_names=names),
+        )
+
+        self.assertIn("Имя 1, Имя 2, Имя 3, Имя 4, Имя 5", result)
+        self.assertIn("Ещё 2 контакта", result)
+        self.assertNotIn("Имя 6", result)
+
     async def test_missing_key_skips_analysis(self) -> None:
         requester = AsyncMock()
         analyzer = GPTAnalyzer("", requester=requester)

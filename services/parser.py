@@ -325,16 +325,22 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
     return stats, reviews
 
 
-def _recent_visits(
+def _is_confirmed_visit(entry: DateCheckEntry) -> bool:
+    return entry.passed > 0 or entry.gemor > 0 or entry.virt > 0
+
+
+def _recent_confirmed_visits(
     history: tuple[DateCheckEntry, ...],
     limit: int = 3,
 ) -> tuple[DateCheckEntry, ...]:
-    """Last confirmed visits, oldest to newest. Status does not matter."""
+    """Newest confirmed visits first. Checks without a visit are excluded."""
+    confirmed = [entry for entry in history if _is_confirmed_visit(entry)]
     ordered = sorted(
-        history,
+        confirmed,
         key=lambda entry: _parse_history_date(entry.date),
+        reverse=True,
     )
-    return tuple(ordered[-limit:])
+    return tuple(ordered[:limit])
 
 
 def _parse_history_date(value: str) -> datetime:
@@ -344,16 +350,21 @@ def _parse_history_date(value: str) -> datetime:
         return datetime.min
 
 
-def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
+def _format_history_lines(
+    history: tuple[DateCheckEntry, ...],
+    *,
+    confirmed_only: bool = False,
+) -> list[str]:
     lines: list[str] = []
     for entry in history:
         if entry.passed > 0:
             prefix = f"{entry.passed} " if entry.passed > 1 else ""
             lines.append(f"{entry.date} {prefix}проходящий✅")
-        combined_not_visited = entry.not_visited + entry.unmarked
-        if combined_not_visited > 0:
-            prefix = f"{combined_not_visited} " if combined_not_visited > 1 else ""
-            lines.append(f"{entry.date} {prefix}не был ⚪️")
+        if not confirmed_only:
+            combined_not_visited = entry.not_visited + entry.unmarked
+            if combined_not_visited > 0:
+                prefix = f"{combined_not_visited} " if combined_not_visited > 1 else ""
+                lines.append(f"{entry.date} {prefix}не был ⚪️")
         if entry.gemor > 0:
             prefix = f"{entry.gemor} " if entry.gemor > 1 else ""
             lines.append(f"{entry.date} {prefix}гемор 🔴")
@@ -363,39 +374,53 @@ def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
     return lines
 
 
+def _checks_without_visits(total: int) -> str:
+    word = _plural_ru(total, "раз", "раза", "раз")
+    return f"Номер проверяли {total} {word}. Подтверждённых визитов нет."
+
+
 def format_check_report(
     report: CheckReport,
     applied_status_note: str | None = None,
+    *,
+    for_display: bool = True,
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
     stats = report.stats
-    if (
-        stats.total == 0
-        and not stats.history
-        and not report.reviews
-        and stats.passed == 0
-        and stats.not_visited == 0
-        and stats.unmarked == 0
-        and stats.gemor == 0
-        and stats.virt == 0
-    ):
-        sections = [
-            "❗ ПЕРВАХОД",
-            "0 проверок всего\n"
-            "0 проходки ✅\n"
-            "0 не был ⚪️\n"
-            "0 гемора 🔴",
-            "Геморы не найдены",
-        ]
+    has_city_data = bool(
+        stats.total
+        or stats.history
+        or report.reviews
+        or stats.passed
+        or stats.not_visited
+        or stats.unmarked
+        or stats.gemor
+        or stats.virt
+    )
+    if not has_city_data:
+        sections = ["Первоход", "Геморы не найдены"]
         if applied_status_note:
             sections.append(applied_status_note)
         return "\n\n".join(sections).strip()
 
     sections: list[str] = []
 
-    history_lines = _format_history_lines(_recent_visits(stats.history))
-    if history_lines:
-        sections.append("\n".join(history_lines))
+    if for_display:
+        history_lines = _format_history_lines(
+            _recent_confirmed_visits(stats.history),
+            confirmed_only=True,
+        )
+        if history_lines:
+            sections.append("\n".join(history_lines))
+        elif stats.total > 0:
+            sections.append(_checks_without_visits(stats.total))
+    else:
+        full_history = tuple(
+            sorted(stats.history, key=lambda entry: _parse_history_date(entry.date))
+        )
+        history_lines = _format_history_lines(full_history)
+        if history_lines:
+            sections.append("\n".join(history_lines))
 
     total_word = _plural_ru(stats.total, "проверка", "проверки", "проверок")
     passed_word = _plural_ru(stats.passed, "проходка", "проходки", "проходок")

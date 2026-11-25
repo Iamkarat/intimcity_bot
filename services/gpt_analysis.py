@@ -326,6 +326,31 @@ def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]
     return enriched
 
 
+def _contact_word(count: int) -> str:
+    mod100 = count % 100
+    mod10 = count % 10
+    if 11 <= mod100 <= 14:
+        return "контактов"
+    if mod10 == 1:
+        return "контакт"
+    if 2 <= mod10 <= 4:
+        return "контакта"
+    return "контактов"
+
+
+def _format_contacts(names: list[str]) -> str:
+    unique = list(dict.fromkeys(name for name in names if name))
+    if not unique:
+        return "Нет данных"
+    if len(unique) <= 5:
+        return ", ".join(unique)
+    hidden = len(unique) - 5
+    return (
+        f"{', '.join(unique[:5])}\n"
+        f"Ещё {hidden} {_contact_word(hidden)}"
+    )
+
+
 def build_rating(
     report: CheckReport,
     evidence: dict[str, Any],
@@ -428,7 +453,7 @@ def build_rating(
         for value in evidence.get("phonebook_names") or []
         if str(value).strip()
     ]
-    contacts_text = ", ".join(dict.fromkeys(phonebook_names)) or "Нет данных"
+    contacts_text = _format_contacts(phonebook_names)
     document_keys = {value.casefold() for value in documents}
     nationality = _nationality_label(country)
     raw_telegram = str(evidence.get("telegram_url") or "").strip()

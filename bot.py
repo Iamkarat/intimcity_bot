@@ -517,7 +517,7 @@ async def _execute_check(
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
         analysis_text = await gpt_analyzer.analyze(
             report,
-            format_check_report(report),
+            format_check_report(report, for_display=False),
             lookup_text,
         )
     if lookup_text is not None and report is not None:
@@ -1406,7 +1406,7 @@ async def cb_confirm_save_status(
         if gpt_analyzer is not None:
             refreshed = await gpt_analyzer.analyze(
                 final_report,
-                format_check_report(final_report),
+                format_check_report(final_report, for_display=False),
                 ctx.secondary_lookup_text,
             )
             if refreshed is not None:

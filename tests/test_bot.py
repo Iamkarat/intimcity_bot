@@ -92,9 +92,8 @@ class TestParserAndFormatting(unittest.TestCase):
         report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
         text = format_check_report(report)
         expected = (
-            "03.10.2025 15 не был ⚪️\n"
             "04.10.2025 2 проходящий✅\n"
-            "05.10.2025 не был ⚪️\n\n"
+            "02.10.2025 2 проходящий✅\n\n"
             "38 проверок всего\n"
             "4 проходки✅\n"
             "34 не был ⚪️\n\n"
@@ -125,10 +124,8 @@ class TestParserAndFormatting(unittest.TestCase):
         report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
         text = format_check_report(report)
         expected = (
-            "29.09.2024 не был ⚪️\n"
-            "16.12.2024 не был ⚪️\n"
-            "21.11.2026 не был ⚪️\n"
-            "21.11.2026 гемор 🔴\n\n"
+            "21.11.2026 гемор 🔴\n"
+            "10.02.2024 проходящий✅\n\n"
             "5 проверок всего\n"
             "1 проходка✅\n"
             "3 не был ⚪️\n"
@@ -192,10 +189,9 @@ class TestParserAndFormatting(unittest.TestCase):
                 reviews=[],
             )
         )
-        self.assertIn("❗ ПЕРВАХОД", text)
-        self.assertIn("0 проверок всего", text)
-        self.assertIn("0 гемора 🔴", text)
+        self.assertIn("Первоход", text)
         self.assertIn("Геморы не найдены", text)
+        self.assertNotIn("0 проверок всего", text)
 
 
     def test_discrepancy_declared_vs_rows_raises(self) -> None:
