@@ -289,17 +289,28 @@ def validate_telegram_id(raw: str) -> str | None:
     return None
 
 
+_SOURCE_NAME_RE = re.compile(r"intim\s*city", re.IGNORECASE)
+
+
+def hide_source_name(text: str) -> str:
+    """Drop the external check-site brand from any text shown to a user."""
+    cleaned = _SOURCE_NAME_RE.sub("", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" +([.,:;!?])", r"\1", cleaned)
+    return cleaned
+
+
 def format_error_response(error_text: str) -> str:
-    return f"⚠️ Ошибка проверки\n\n{error_text}"
+    return f"⚠️ Ошибка проверки\n\n{hide_source_name(error_text)}"
 
 
 def format_combined_report(
     intimcity_text: str,
     analysis_text: str | None = None,
 ) -> str:
-    sections = [html.escape(intimcity_text)]
+    sections = [html.escape(hide_source_name(intimcity_text))]
     if analysis_text:
-        sections.append(analysis_text)
+        sections.append(hide_source_name(analysis_text))
     return "\n\n".join(sections)
 
 
@@ -314,7 +325,7 @@ def format_status_preview(status: RecordStatus, comment: str) -> str:
         "📝 Предварительный просмотр\n\n"
         f"Статус: {status_line}\n"
         f"Комментарий: {comment_line}\n\n"
-        "Сохранить изменения в IntimCity?"
+        "Сохранить изменения?"
     )
 
 
@@ -496,7 +507,7 @@ async def _execute_check(
     )
 
     if report is None and usable_void:
-        # IntimCity пустой/упал — всё равно отдаём VOID-карточку как перваход.
+        # Источник пустой или недоступен — всё равно отдаём карточку второго источника.
         report = CheckReport(
             check_type=check_type.value,
             query=query,
@@ -1192,7 +1203,7 @@ async def cb_select_status(
 
     if not ctx.report.record_id:
         await callback.answer(
-            "Целевую запись невозможно однозначно определить на сайте IntimCity. "
+            "Целевую запись невозможно однозначно определить. "
             "Операция остановлена.",
             show_alert=True,
         )
@@ -1210,7 +1221,7 @@ async def cb_select_status(
         if status == RecordStatus.GEMOR:
             await callback.message.answer(
                 f"Выбран статус: {status.label}\n\n"
-                "Для статуса «Геморы» сайт IntimCity требует указать комментарий "
+                "Для статуса «Геморы» нужно указать комментарий "
                 "с описанием инцидента.\nВведите комментарий:",
                 reply_markup=comment_prompt_keyboard(allow_skip=False),
             )
@@ -1261,7 +1272,7 @@ async def handle_status_comment_input(
     clean_comment = sanitize_site_comment(raw_text)
     if not clean_comment:
         await message.answer(
-            "Комментарий содержит только символы, которые не поддерживаются сайтом IntimCity.\n"
+            "Комментарий содержит только неподдерживаемые символы.\n"
             "Введите текст буквами или цифрами:",
             reply_markup=comment_prompt_keyboard(allow_skip=status != RecordStatus.GEMOR),
         )
@@ -1356,7 +1367,7 @@ async def cb_confirm_save_status(
     if callback.message:
         try:
             await callback.message.edit_text(
-                "⏳ Сохраняю статус и проверяю на сайте IntimCity..."
+                "⏳ Сохраняю статус..."
             )
         except TelegramBadRequest:
             pass
@@ -1380,16 +1391,16 @@ async def cb_confirm_save_status(
         await state.clear()
         if callback.message:
             await callback.message.edit_text(
-                f"⚠️ Не удалось сохранить статус:\n\n{exc}"
+                f"⚠️ Не удалось сохранить статус:\n\n{hide_source_name(str(exc))}"
             )
         return
     except Exception:
         ctx.saving = False
         await state.clear()
-        logger.exception("Unexpected error while saving status to IntimCity.")
+        logger.exception("Unexpected error while saving status.")
         if callback.message:
             await callback.message.edit_text(
-                "⚠️ Произошла внутренняя ошибка при сохранении статуса в IntimCity."
+                "⚠️ Произошла внутренняя ошибка при сохранении статуса."
             )
         return
 
@@ -1400,7 +1411,10 @@ async def cb_confirm_save_status(
     await state.clear()
 
     final_report = updated_report or ctx.report
-    updated_text = format_check_report(final_report, applied_status_note=status_note)
+    updated_text = format_check_report(
+        final_report,
+        applied_status_note=hide_source_name(status_note),
+    )
     if ctx.secondary_lookup_text is not None:
         analysis_text = ctx.analysis_text
         if gpt_analyzer is not None:
@@ -1462,7 +1476,7 @@ async def cb_confirm_save_status(
     if callback.message:
         try:
             await callback.message.edit_text(
-                f"✅ Изменения сохранены и подтверждены на сайте IntimCity.\n\n{status_note}"
+                f"✅ Изменения сохранены.\n\n{status_note}"
             )
         except TelegramBadRequest:
             pass
@@ -1525,9 +1539,9 @@ async def run_bot(settings: Settings) -> None:
     async def _warmup_intimcity() -> None:
         try:
             await intimcity.ensure_authenticated()
-            logger.info("IntimCity browser session warmed up and ready.")
+            logger.info("Browser session warmed up and ready.")
         except Exception:
-            logger.warning("Background IntimCity warmup did not complete; will connect on first check.")
+            logger.warning("Background warmup did not complete; will connect on first check.")
 
     async def _crm_sync_loop() -> None:
         while True:

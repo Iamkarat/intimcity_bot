@@ -35,7 +35,7 @@ _HEADER_DATE_RE = re.compile(
 
 
 class StatsDiscrepancyError(ValueError):
-    """Raised when IntimCity statistics cannot be parsed cleanly or totals do not match."""
+    """Raised when проверки statistics cannot be parsed cleanly or totals do not match."""
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ class CheckReport:
 
 
 def _classify_status(raw_status: str) -> str:
-    """Map an IntimCity status phrase to an internal bucket without guessing."""
+    """Map an проверки status phrase to an internal bucket without guessing."""
     s = re.sub(r"\s+", " ", raw_status.strip().lower()).rstrip(".")
     s_clean = re.sub(r"\s*\([^)]*\)", "", s).strip()
 
@@ -111,7 +111,7 @@ def _classify_status(raw_status: str) -> str:
         return "virt"
 
     raise StatsDiscrepancyError(
-        f"Обнаружен неизвестный статус проверки на сайте IntimCity: «{raw_status.strip()}»."
+        f"Обнаружен неизвестный статус проверки: «{raw_status.strip()}»."
     )
 
 
@@ -133,7 +133,7 @@ def _parse_probivka_row(row_text: str) -> tuple[str, int, dict[str, int]]:
     m_date = _DATE_ROW_RE.match(normalized)
     if not m_date:
         raise StatsDiscrepancyError(
-            "Не удалось разобрать строку истории проверок на сайте IntimCity."
+            "Не удалось разобрать строку истории проверок."
         )
 
     date_str = m_date.group(1)
@@ -250,7 +250,7 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
         declared_total = 0
     else:
         raise StatsDiscrepancyError(
-            "На странице IntimCity не найдена строка «Ранее проверялся». "
+            "На странице проверки не найдена строка «Ранее проверялся». "
             "Невозможно достоверно сформировать статистику."
         )
 
@@ -292,7 +292,7 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
 
     if sum_day_totals != declared_total or stats.computed_sum != declared_total:
         raise StatsDiscrepancyError(
-            f"Обнаружено расхождение статистики IntimCity: "
+            f"Обнаружено расхождение статистики проверки: "
             f"указано всего {declared_total}, а по записям суммируется {stats.computed_sum}."
         )
 
@@ -451,7 +451,11 @@ def format_check_report(
     if applied_status_note:
         sections.append(applied_status_note)
 
-    return "\n\n".join(sections).strip()
+    text = "\n\n".join(sections).strip()
+    text = re.sub(r"intim\s*city", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r" +([.,:;!?])", r"\1", text)
+    return text.strip()
 
 
 def split_telegram_messages(

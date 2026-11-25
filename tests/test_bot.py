@@ -772,7 +772,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             record_id=None,
         )
         self.intimcity.apply_status_and_comment = AsyncMock(
-            return_value=(updated_report, "✅ Статус сохранён в IntimCity: 🟡 Не были\n💬 Комментарий: Не приехал")
+            return_value=(updated_report, "✅ Статус сохранён: 🟡 Не были\n💬 Комментарий: Не приехал")
         )
 
         token = self.active_checks.put(
@@ -830,7 +830,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 проверки всего", edited_text)
         self.assertIn("2 не был ⚪️", edited_text)
         self.assertNotIn("не отмечен", edited_text)
-        self.assertIn("Статус сохранён в IntimCity", edited_text)
+        self.assertIn("Статус сохранён", edited_text)
         self.assertIsNone(self.active_checks.get(token))
         self.assertIsNone(await self.state.get_state())
 

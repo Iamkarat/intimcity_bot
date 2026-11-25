@@ -529,7 +529,7 @@ class IntimCityService:
 
         if await self._is_login_required(page):
             raise IntimCityAuthError(
-                "Не удалось авторизоваться в IntimCity. Проверьте INTIMCITY_LOGIN и INTIMCITY_PASSWORD в .env."
+                "Не удалось авторизоваться. Проверьте логин и пароль сервиса."
             )
 
         await self._save_storage_state_locked()
@@ -553,13 +553,13 @@ class IntimCityService:
                 return page.url, await page.title()
             except PlaywrightTimeoutError as exc:
                 raise IntimCityTimeoutError(
-                    "Превышено время ожидания ответа от сайта IntimCity."
+                    "Превышено время ожидания ответа."
                 ) from exc
             except PlaywrightError as exc:
                 logger.warning("Playwright connection error; restarting browser.")
                 await self._close_browser_locked()
                 raise IntimCityError(
-                    "Ошибка соединения с сайтом IntimCity. Попробуйте повторить запрос."
+                    "Ошибка соединения. Попробуйте повторить запрос."
                 ) from exc
 
     async def manual_login_and_save(self, wait_timeout_sec: int = 300) -> tuple[str, str]:
@@ -908,18 +908,18 @@ class IntimCityService:
                     await self._close_browser_locked()
                     # Не ретраим таймаут — лучше быстро отдать VOID/ПЕРВАХОД.
                     raise IntimCityTimeoutError(
-                        f"Сайт IntimCity не ответил в установленный таймаут.\n"
+                        f"Сервис не ответил в установленный таймаут.\n"
                         f"Этап: {stage}"
                     ) from exc
                 except PlaywrightError as exc:
                     await self._close_browser_locked()
                     if attempt == 1:
                         raise IntimCityError(
-                            "Потеряно соединение с браузером или сайтом IntimCity."
+                            "Потеряно соединение. Попробуйте ещё раз."
                         ) from exc
                     logger.warning("Recovering Playwright browser after error.")
 
-            raise IntimCityError("Не удалось завершить проверку на сайте IntimCity.")
+            raise IntimCityError("Не удалось завершить проверку.")
         finally:
             self._lock.release()
 
@@ -1070,7 +1070,7 @@ class IntimCityService:
 
             if await self._is_login_required(result_page):
                 raise IntimCityAuthError(
-                    "Сессия IntimCity истекла во время выполнения запроса."
+                    "Сессия истекла во время выполнения запроса."
                 )
 
             self._stage = "ожидание данных результата"
@@ -1105,7 +1105,7 @@ class IntimCityService:
         """Submit status and optional comment ('Пометка') to IntimCity and verify persistence."""
         if not record_id:
             raise IntimCityError(
-                "Невозможно однозначно определить целевую запись на IntimCity. "
+                "Невозможно однозначно определить целевую запись. "
                 "Операция остановлена, чтобы не изменить посторонние записи."
             )
 
@@ -1121,7 +1121,7 @@ class IntimCityService:
             )
         if status == RecordStatus.GEMOR and not clean_comment:
             raise IntimCityError(
-                "Для статуса «Геморы» сайт IntimCity требует указать комментарий с описанием."
+                "Для статуса «Геморы» нужно указать комментарий с описанием."
             )
 
         async with self._lock:
@@ -1141,17 +1141,17 @@ class IntimCityService:
                     logger.info("Retrying status save after re-authentication.")
                 except PlaywrightTimeoutError as exc:
                     raise IntimCityTimeoutError(
-                        "Превышено время ожидания при сохранении статуса на сайте IntimCity."
+                        "Превышено время ожидания при сохранении статуса."
                     ) from exc
                 except PlaywrightError as exc:
                     await self._close_browser_locked()
                     if attempt == 1:
                         raise IntimCityError(
-                            "Ошибка соединения с сайтом IntimCity при сохранении статуса."
+                            "Ошибка соединения при сохранении статуса."
                         ) from exc
                     logger.warning("Recovering Playwright browser during status save.")
 
-        raise IntimCityError("Не удалось сохранить статус на сайте IntimCity.")
+        raise IntimCityError("Не удалось сохранить статус.")
 
     async def _save_pometka_locked(
         self,
@@ -1206,7 +1206,7 @@ class IntimCityService:
 
         if response.status != 200:
             raise IntimCityError(
-                f"Ошибка сохранения пометки на сайте IntimCity (HTTP {response.status})."
+                f"Ошибка сохранения пометки (HTTP {response.status})."
             )
 
         try:
@@ -1219,7 +1219,7 @@ class IntimCityService:
         if not isinstance(data, dict) or data.get("res") is not True:
             mess = data.get("mess") if isinstance(data, dict) else ""
             raise IntimCityError(
-                f"Сайт IntimCity не подтвердил сохранение пометки{f': {mess}' if mess else '.'}"
+                f"Сохранение пометки не подтверждено{f': {mess}' if mess else '.'}"
             )
 
         # Wait for site JS callback to reset #commChange{record_id} to 'no'
@@ -1281,7 +1281,7 @@ class IntimCityService:
         target_row = next((r for r in rows if r["id"] == record_id), None)
         if target_row is None:
             raise IntimCityError(
-                "Целевая запись больше не найдена среди неотмеченных проверок на сайте IntimCity "
+                "Целевая запись больше не найдена среди неотмеченных проверок "
                 "(возможно, она уже была отмечена ранее). Операция остановлена."
             )
 
@@ -1341,7 +1341,7 @@ class IntimCityService:
 
         if unexpected_alerts:
             raise IntimCityError(
-                f"Сайт IntimCity отклонил изменение статуса: {unexpected_alerts[0]}"
+                f"Изменение статуса отклонено: {unexpected_alerts[0]}"
             )
 
         await self._wait_for_meta_refresh(page)
@@ -1351,14 +1351,14 @@ class IntimCityService:
             )
         if await self._is_login_required(page):
             raise IntimCityAuthError(
-                "Сессия IntimCity истекла при попытке сохранения статуса."
+                "Сессия истекла при попытке сохранения статуса."
             )
 
         # Step 2b: For 'Геморы', complete the native /blacklist/addn?idprob={record_id} form
         if status == RecordStatus.GEMOR:
             if "/blacklist/addn" not in urlparse(page.url).path:
                 raise IntimCityError(
-                    "Не удалось перейти к форме добавления гемора на сайте IntimCity."
+                    "Не удалось открыть форму для статуса «Геморы»."
                 )
 
             form_idprob = await page.locator("#addgemor input#idprob").first.input_value()
@@ -1386,13 +1386,13 @@ class IntimCityService:
                 )
                 if val_errors:
                     raise IntimCityError(
-                        f"Форма IntimCity отклонила отправку гемора: {'; '.join(val_errors)}"
+                        f"Форма отклонила отправку: {'; '.join(val_errors)}"
                     )
                 raise
 
             await self._wait_for_meta_refresh(page)
             if await self._is_login_required(page):
-                raise IntimCityAuthError("Сессия IntimCity истекла при отправке формы гемора.")
+                raise IntimCityAuthError("Сессия истекла при отправке формы.")
 
         # Step 3: Verify actual persistence on /blacklist/probiv (record must no longer be unmarked)
         await self._open_target_page_locked(page)
@@ -1402,7 +1402,7 @@ class IntimCityService:
         remaining_rows = await self._read_probiv_table_rows_locked(page)
         if any(r["id"] == record_id for r in remaining_rows):
             raise IntimCityError(
-                "Не удалось подтвердить сохранение на сайте IntimCity: "
+                "Не удалось подтвердить сохранение: "
                 "запись осталась в списке неотмеченных проверок."
             )
 
@@ -1428,7 +1428,7 @@ class IntimCityService:
                 except (StatsDiscrepancyError, PlaywrightError):
                     logger.warning("Read-only post-save stats refresh skipped due to parse/load error.")
 
-        note_parts = [f"✅ Статус сохранён в IntimCity: {status.label}"]
+        note_parts = [f"✅ Статус сохранён: {status.label}"]
         if clean_comment:
             note_parts.append(f"💬 Комментарий: {clean_comment}")
         return updated_report, "\n".join(note_parts)

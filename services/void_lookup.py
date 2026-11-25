@@ -290,7 +290,7 @@ def _format_data(data: Any, requested_phone: str) -> str:
         "",
         f"📊 <b>Найдено:</b> {esc(found_text)} записей из {esc(sources_text)} источников",
     ])
-    lines.extend(["", "📋 <b>Все данные VOID API</b>"])
+    lines.extend(["", "📋 <b>Полные данные</b>"])
     if summary:
         lines.extend(["", "<b>Сводка</b>"])
         lines.extend(_format_object_fields(summary))
