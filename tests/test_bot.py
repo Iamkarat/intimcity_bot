@@ -58,11 +58,11 @@ class TestParserAndFormatting(unittest.TestCase):
     def test_compact_card_does_not_include_full_void_report(self) -> None:
         compact = bot_module.format_combined_report(
             "17 проверок всего",
-            "📑 <b>Основные данные</b>\n<b>Рейтинг: 85% 🟡</b>",
+            "📑 <b>Основные данные</b>\n<b>Рейтинг 85% 🟡</b>",
         )
 
         self.assertIn("17 проверок всего", compact)
-        self.assertIn("Рейтинг: 85%", compact)
+        self.assertIn("Рейтинг 85%", compact)
         self.assertNotIn("Источник 1", compact)
         self.assertNotIn("Полный отчёт VOID API", compact)
 

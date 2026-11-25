@@ -138,6 +138,12 @@ def _passage_periods(report: CheckReport) -> tuple[int, int]:
     return recent, older
 
 
+FORUM_CHANNEL_URL = "https://t.me/+sKrL8ukXGHViMjQy"
+CREATOR_COMMENT = (
+    "Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую"
+)
+
+
 def _rating_color(score: int) -> str:
     if score >= 85:
         return "🟡"
@@ -160,6 +166,51 @@ def _recommendation(score: int) -> str:
 
 def _format_points(value: int) -> str:
     return f"+{value}" if value > 0 else str(value)
+
+
+def _plural_raz(count: int) -> str:
+    mod100 = count % 100
+    mod10 = count % 10
+    if 11 <= mod100 <= 14:
+        return "раз"
+    if mod10 == 1:
+        return "раз"
+    if 2 <= mod10 <= 4:
+        return "раза"
+    return "раз"
+
+
+def _nationality_label(country: str) -> str:
+    normalized = country.strip().casefold()
+    if not normalized or normalized == "нет данных":
+        return "Национальность не определена"
+    russian_markers = (
+        "россия",
+        "russia",
+        "рф",
+        "russian federation",
+        "российская федерация",
+    )
+    if any(marker in normalized for marker in russian_markers):
+        return "Русский"
+    return "Не русский"
+
+
+def _telegram_profile_url(value: str) -> str | None:
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("https://t.me/") or cleaned.startswith("http://t.me/"):
+        return cleaned
+    if cleaned.startswith("t.me/"):
+        return f"https://{cleaned}"
+    if cleaned.startswith("@"):
+        return f"https://t.me/{cleaned[1:]}"
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,}", cleaned):
+        return f"https://t.me/{cleaned}"
+    if re.fullmatch(r"\d{5,15}", cleaned):
+        return f"tg://user?id={cleaned}"
+    return None
 
 
 def _report_field_values(void_text: str, *labels: str) -> list[str]:
@@ -221,6 +272,14 @@ def _fallback_age(void_text: str) -> int | None:
     )
 
 
+def _fallback_telegram(void_text: str) -> str | None:
+    for value in _report_field_values(void_text, "Telegram", "Логин", "Ссылка", "Telegram ID"):
+        url = _telegram_profile_url(value)
+        if url:
+            return url
+    return None
+
+
 def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]:
     enriched = dict(evidence)
     if not str(enriched.get("full_name") or "").strip():
@@ -240,6 +299,8 @@ def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]
         ):
             names.extend(part.strip() for part in value.split(",") if part.strip())
         enriched["phonebook_names"] = list(dict.fromkeys(names))
+    if not str(enriched.get("telegram_url") or "").strip():
+        enriched["telegram_url"] = _fallback_telegram(void_text) or ""
     return enriched
 
 
@@ -320,11 +381,11 @@ def build_rating(
     report_requests = evidence.get("report_requests")
     if isinstance(report_requests, int) and not isinstance(report_requests, bool):
         request_points = 5 if report_requests < 15 else (-5 if report_requests > 15 else 0)
-        request_reason = str(report_requests)
+        score_count_text = f"{report_requests} {_plural_raz(report_requests)}"
     else:
         request_points = 0
-        request_reason = "нет данных"
-    criteria.append(Criterion("Количество запросов", request_points, request_reason))
+        score_count_text = "нет данных"
+    criteria.append(Criterion("Количество запросов", request_points, score_count_text))
 
     raw_score = sum(item.points for item in criteria)
     score = min(100, max(0, raw_score))
@@ -347,6 +408,13 @@ def build_rating(
     ]
     contacts_text = ", ".join(dict.fromkeys(phonebook_names)) or "Нет данных"
     document_keys = {value.casefold() for value in documents}
+    nationality = _nationality_label(country)
+    telegram_url = _telegram_profile_url(str(evidence.get("telegram_url") or ""))
+    who_is_this = (
+        f'<a href="{html.escape(telegram_url, quote=True)}">Кто это ?</a>'
+        if telegram_url
+        else "Кто это ?"
+    )
 
     lines = [
         f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
@@ -370,16 +438,29 @@ def build_rating(
         f"{emoji_html('gosuslugi', custom_emoji_ids)} <b>Госуслуги:</b> "
         f"{'✅' if 'госуслуги' in document_keys else '❌'}",
         "",
+        f"<b>{esc(nationality)}</b>",
         f"{emoji_html('search', custom_emoji_ids)} "
-        f"<b>Интересовались этим:</b> {esc(request_reason)}",
+        f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
     summary = str(evidence.get("summary") or "").strip()
     recommendation = summary or _recommendation(score)
-    lines.extend(["", f"[{esc(recommendation)}]"])
-    lines.extend([
-        "",
-        f"<b>Рейтинг: {score}% {_rating_color(score)}</b>",
-    ])
+    lines.extend(
+        [
+            "",
+            "✍️ <b>Вывод</b>",
+            "Комментарий от создателя",
+            esc(CREATOR_COMMENT),
+            "",
+            f"<i>{esc(recommendation)}</i>",
+            "",
+            "<b>Рекомендации</b>",
+            f'🤩 <a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
+            "Соблюдаем регламент работы</a>",
+            "",
+            f"<b>Рейтинг {score}% {_rating_color(score)}</b>",
+            who_is_this,
+        ]
+    )
     return "\n".join(lines)
 
 
