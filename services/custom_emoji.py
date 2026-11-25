@@ -15,7 +15,9 @@ PACKS_BY_ROLE: dict[str, tuple[str, ...]] = {
     "inn": ("ugibddrb", "EdinZakaz_emojipack"),
     "passport": ("ugibddrb",),
     "gosuslugi": ("gosuslugi_logo",),
+    "nationality": ("PresidentPR",),
     "search": ("ROSREESTR2023_by_TgEmodziBot", "StarGlowCelestialWave"),
+    "conclusion": ("rewodew20emogi", "MergerPlan"),
     "rating": ("StarGlowCelestialWave",),
 }
 
@@ -26,7 +28,9 @@ FALLBACK_BY_ROLE = {
     "inn": "🆔",
     "passport": "🛂",
     "gosuslugi": "🏛",
+    "nationality": "🧑",
     "search": "🔎",
+    "conclusion": "✍️",
     "rating": "🟡",
 }
 
@@ -37,7 +41,9 @@ PREFERRED_FALLBACKS: dict[str, tuple[str, ...]] = {
     "inn": ("🆔", "💳", "📇"),
     "passport": ("🛂", "📘", "📕"),
     "gosuslugi": ("🏛", "🇷🇺", "🔵"),
+    "nationality": ("🧑", "👤", "🧔", "👨", "🇷🇺"),
     "search": ("🔎", "🔍", "📊"),
+    "conclusion": ("✍️", "📝", "🖊", "✏️"),
     "rating": ("🟡", "⭐", "🌟", "✨"),
 }
 

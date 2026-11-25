@@ -74,21 +74,21 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
         self.assertIn("🌐 <b>Контакты:</b>", result)
         self.assertIn("🆔 <b>ИНН:</b> ✅", result)
-        self.assertIn("<b>Русский</b>", result)
-        self.assertIn("🔎 <b>Пробивался PRESIDENT SCORE :</b> 5 раз", result)
+        self.assertIn("🧑 <b>Русский</b> ✅", result)
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 5 раз", result)
         self.assertIn("✍️ <b>Вывод</b>", result)
         self.assertIn("Комментарий от создателя", result)
         self.assertIn(
-            "Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую",
+            "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую</b>",
             result,
         )
         self.assertIn("<i>Президент рекомендует брать данного гостя.</i>", result)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
-            '🤩 <a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',
+            '<a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',
             result,
         )
-        self.assertIn("<b>Рейтинг 100% 🟡</b>", result)
+        self.assertIn("<b>Рейтинг 100%</b> 🟡", result)
         self.assertIn("Кто это ?", result)
         requester.assert_awaited_once_with("IntimCity", "VOID")
 
@@ -99,7 +99,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             _evidence(serious_gemor=True, gemor_reason="Подтверждено воровство"),
         )
 
-        self.assertIn("<b>Рейтинг 20% 🔴</b>", result)
+        self.assertIn("<b>Рейтинг 20%</b> 🔴", result)
 
     def test_missing_evidence_receives_negative_points(self) -> None:
         result = build_rating(
@@ -116,9 +116,9 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("🆔 <b>ИНН:</b> ❌", result)
         self.assertIn("🛂 <b>Паспорт:</b> ❌", result)
-        self.assertIn("🏛 <b>Госуслуги:</b> ❌", result)
-        self.assertIn("<b>Не русский</b>", result)
-        self.assertIn("🔎 <b>Пробивался PRESIDENT SCORE :</b> 20 раз", result)
+        self.assertIn("🏛 <b>Гос услуги:</b> ❌", result)
+        self.assertIn("🧑 <b>Не русский</b> ❌", result)
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 20 раз", result)
 
     def test_who_is_this_links_telegram_when_available(self) -> None:
         result = build_rating(
@@ -186,7 +186,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        self.assertIn("<b>Рейтинг 85% 🟡</b>", result)
+        self.assertIn("<b>Рейтинг 85%</b> 🟡", result)
 
     async def test_missing_key_skips_analysis(self) -> None:
         requester = AsyncMock()

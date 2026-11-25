@@ -447,6 +447,10 @@ def build_rating(
         who_is_this = "Кто это ?"
     bad_review = _has_bad_review(report, evidence)
 
+    nationality_mark = (
+        "✅" if nationality == "Русский"
+        else ("❌" if nationality == "Не русский" else "❔")
+    )
     lines = [
         f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
         "<blockquote>"
@@ -460,27 +464,30 @@ def build_rating(
         f"<blockquote>{esc(bank_text)}</blockquote>",
         "",
         f"{emoji_html('contacts', custom_emoji_ids)} <b>Контакты:</b>",
-        f"<blockquote>{esc(contacts_text)}</blockquote>",
+        f"<blockquote><i>{esc(contacts_text)}</i></blockquote>",
         "",
         f"{emoji_html('inn', custom_emoji_ids)} <b>ИНН:</b> "
         f"{'✅' if 'инн' in document_keys else '❌'}",
         f"{emoji_html('passport', custom_emoji_ids)} <b>Паспорт:</b> "
         f"{'✅' if 'паспорт' in document_keys else '❌'}",
-        f"{emoji_html('gosuslugi', custom_emoji_ids)} <b>Госуслуги:</b> "
+        f"{emoji_html('gosuslugi', custom_emoji_ids)} <b>Гос услуги:</b> "
         f"{'✅' if 'госуслуги' in document_keys else '❌'}",
+        f"{emoji_html('nationality', custom_emoji_ids)} <b>{esc(nationality)}</b> "
+        f"{nationality_mark}",
         "",
-        f"<b>{esc(nationality)}</b>",
-        f"{emoji_html('search', custom_emoji_ids)} "
         f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
     summary = str(evidence.get("summary") or "").strip()
     recommendation = summary or _recommendation(score)
-    conclusion: list[str] = ["", "✍️ <b>Вывод</b>"]
+    conclusion: list[str] = [
+        "",
+        f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",
+    ]
     if not bad_review:
         conclusion.extend(
             [
                 "Комментарий от создателя",
-                esc(CREATOR_COMMENT),
+                f"<b>{esc(CREATOR_COMMENT)}</b>",
             ]
         )
     conclusion.extend(
@@ -489,10 +496,10 @@ def build_rating(
             f"<i>{esc(recommendation)}</i>",
             "",
             "<b>Рекомендации</b>",
-            f'🤩 <a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
+            f'<a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
             "Соблюдаем регламент работы</a>",
             "",
-            f"<b>Рейтинг {score}% {_rating_color(score)}</b>",
+            f"<b>Рейтинг {score}%</b> {_rating_color(score)}",
             who_is_this,
         ]
     )
