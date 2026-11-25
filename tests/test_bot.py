@@ -927,42 +927,34 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                     comment="   ",
                 )
 
-    async def test_check_fast_retries_once_on_timeout(self) -> None:
+    async def test_check_fast_fails_fast_on_timeout(self) -> None:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
         with tempfile.TemporaryDirectory() as tmpdir:
             svc = IntimCityService(_make_settings(Path(tmpdir) / "welcome.jpg"))
-            expected_report = CheckReport(
-                check_type="phone",
-                query="+79091573940",
-                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
-                reviews=[],
-            )
-            calls: list[bool] = []
-
-            async def fake_run_once(*, check_type, field, query_value, force_reload=False):
-                calls.append(force_reload)
-                if len(calls) == 1:
-                    raise PlaywrightTimeoutError("Timed out waiting for popup")
-                return expected_report, {"16713735"}
-
-            svc._run_check_once_locked = AsyncMock(side_effect=fake_run_once)
-            svc._close_browser_locked = AsyncMock()
-
-            report, before_ids = await svc.check_fast(CheckType.PHONE, "+79091573940")
-            self.assertEqual(report, expected_report)
-            self.assertEqual(before_ids, {"16713735"})
-            self.assertEqual(calls, [False, True])
-            svc._close_browser_locked.assert_awaited_once()
-
-            # Two consecutive timeouts should raise IntimCityTimeoutError
             svc._run_check_once_locked = AsyncMock(
-                side_effect=PlaywrightTimeoutError("Timed out twice")
+                side_effect=PlaywrightTimeoutError("Timed out waiting for popup")
             )
             svc._close_browser_locked = AsyncMock()
+
             with self.assertRaises(IntimCityTimeoutError):
                 await svc.check_fast(CheckType.PHONE, "+79091573940")
-            self.assertEqual(svc._close_browser_locked.await_count, 2)
+            svc._run_check_once_locked.assert_awaited_once()
+            svc._close_browser_locked.assert_awaited_once()
+
+    async def test_check_fast_queue_wait_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = IntimCityService(_make_settings(Path(tmpdir) / "welcome.jpg"))
+            await svc._lock.acquire()
+            try:
+                with self.assertRaises(IntimCityTimeoutError):
+                    await svc.check_fast(
+                        CheckType.PHONE,
+                        "+79091573940",
+                        queue_wait_sec=0.01,
+                    )
+            finally:
+                svc._lock.release()
 
 
 if __name__ == "__main__":

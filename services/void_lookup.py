@@ -47,7 +47,7 @@ SECRET_FIELDS = {"token", "api_key", "apikey", "access_token"}
 
 
 async def _request_phone(token: str, phone: str) -> Response:
-    timeout = aiohttp.ClientTimeout(total=65)
+    timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(API_URL, json={"token": token, "phone": phone}) as response:
             try:

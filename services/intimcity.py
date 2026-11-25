@@ -867,11 +867,20 @@ class IntimCityService:
         self,
         check_type: CheckType,
         query_value: str,
+        *,
+        queue_wait_sec: float = 25.0,
     ) -> tuple[CheckReport, set[str]]:
         """Execute a check with minimal latency, returning (report, before_ids) immediately."""
         field = CONFIRMED_CHECK_SELECTORS[check_type]
 
-        async with self._lock:
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=queue_wait_sec)
+        except asyncio.TimeoutError as exc:
+            raise IntimCityTimeoutError(
+                "Сейчас очередь проверок занята. Попробуйте ещё раз через минуту."
+            ) from exc
+
+        try:
             for attempt in range(2):
                 try:
                     return await self._run_check_once_locked(
@@ -897,11 +906,11 @@ class IntimCityService:
                         exc,
                     )
                     await self._close_browser_locked()
-                    if attempt == 1:
-                        raise IntimCityTimeoutError(
-                            f"Сайт IntimCity не ответил в установленный таймаут.\n"
-                            f"Этап: {stage}"
-                        ) from exc
+                    # Не ретраим таймаут — лучше быстро отдать VOID/ПЕРВАХОД.
+                    raise IntimCityTimeoutError(
+                        f"Сайт IntimCity не ответил в установленный таймаут.\n"
+                        f"Этап: {stage}"
+                    ) from exc
                 except PlaywrightError as exc:
                     await self._close_browser_locked()
                     if attempt == 1:
@@ -910,7 +919,9 @@ class IntimCityService:
                         ) from exc
                     logger.warning("Recovering Playwright browser after error.")
 
-        raise IntimCityError("Не удалось завершить проверку на сайте IntimCity.")
+            raise IntimCityError("Не удалось завершить проверку на сайте IntimCity.")
+        finally:
+            self._lock.release()
 
     async def resolve_record_id(
         self,

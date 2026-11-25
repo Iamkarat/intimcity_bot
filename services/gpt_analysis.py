@@ -542,7 +542,7 @@ class GPTAnalyzer:
                 "json_schema": RESPONSE_SCHEMA,
             },
         }
-        timeout = aiohttp.ClientTimeout(total=90)
+        timeout = aiohttp.ClientTimeout(total=25)
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",

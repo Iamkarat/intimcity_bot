@@ -513,11 +513,22 @@ async def _execute_check(
 
     analysis_text = None
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
-        analysis_text = await gpt_analyzer.analyze(
-            report,
-            format_check_report(report),
-            lookup_text,
-        )
+        try:
+            await status_msg.edit_text("⏳ Собираю карточку...")
+        except Exception:
+            pass
+        try:
+            analysis_text = await asyncio.wait_for(
+                gpt_analyzer.analyze(
+                    report,
+                    format_check_report(report),
+                    lookup_text,
+                ),
+                timeout=28,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("GPT analysis timed out; sending report without card.")
+            analysis_text = None
     if lookup_text is not None and report is not None:
         formatted = format_combined_report(formatted, analysis_text)
         parse_mode = "HTML"
