@@ -99,31 +99,29 @@ class GoogleSheetsCRM:
             user.revenue,
         ]
 
+    @staticmethod
+    def _row_for_telegram(worksheet: Any, telegram_id: str) -> int | None:
+        for index, value in enumerate(worksheet.col_values(2), start=1):
+            if str(value).strip() == telegram_id:
+                return index
+        return None
+
     def _delete_telegram_row(self, worksheet: Any, telegram_id: str) -> None:
-        try:
-            cell = worksheet.find(telegram_id, in_column=2)
-        except Exception as exc:
-            if type(exc).__name__ != "CellNotFound":
-                raise
-            return
-        if cell:
-            worksheet.delete_rows(cell.row)
+        row_index = self._row_for_telegram(worksheet, telegram_id)
+        if row_index:
+            worksheet.delete_rows(row_index)
 
     def _upsert_sync(self, user: UserAccess) -> None:
         worksheets = self._connect()
         title = "Агентства" if user.role == "agency" else "Модели"
+        telegram_id = str(user.telegram_id)
         if user.role == "agency":
-            self._delete_telegram_row(worksheets["Модели"], str(user.telegram_id))
+            self._delete_telegram_row(worksheets["Модели"], telegram_id)
         worksheet = worksheets[title]
-        try:
-            cell = worksheet.find(str(user.telegram_id), in_column=2)
-        except Exception as exc:
-            if type(exc).__name__ != "CellNotFound":
-                raise
-            cell = None
         row = self._row(user)
-        if cell:
-            worksheet.update([row], f"A{cell.row}:L{cell.row}")
+        row_index = self._row_for_telegram(worksheet, telegram_id)
+        if row_index:
+            worksheet.update([row], f"A{row_index}:L{row_index}")
         else:
             worksheet.append_row(row, value_input_option="USER_ENTERED")
 
@@ -139,9 +137,10 @@ class GoogleSheetsCRM:
             except Exception as exc:
                 repository.mark_sync_failed(user.telegram_id)
                 logger.warning(
-                    "Google Sheets sync failed for user %s (%s).",
+                    "Google Sheets sync failed for user %s (%s): %s",
                     user.telegram_id,
                     type(exc).__name__,
+                    exc,
                 )
                 continue
             repository.mark_synced(user.telegram_id)

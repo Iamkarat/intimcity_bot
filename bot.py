@@ -111,6 +111,13 @@ MAX_ACTIVE_CONTEXTS = 50
 _WELCOME_PHOTO_CACHE: dict[tuple[str, int, int], str] = {}
 
 router = Router()
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _spawn(coro: Awaitable[Any]) -> None:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
 
 
 @dataclass
@@ -968,7 +975,7 @@ async def handle_onboarding_contact(
         reply_markup=payment_keyboard(settings.admin_contact_url),
     )
     if crm is not None:
-        asyncio.create_task(crm.sync_pending(access_repository))
+        _spawn(crm.sync_pending(access_repository))
 
 
 @router.callback_query(F.data == "access:enter_key")
@@ -1064,7 +1071,7 @@ async def _finish_onboarding(
             )
         except Exception:
             logger.warning("Could not send authorization notification to %s.", chat_id)
-    asyncio.create_task(crm.sync_pending(access_repository))
+    _spawn(crm.sync_pending(access_repository))
     await message.answer("Авторизация завершена. Доступ к боту открыт.")
     await _send_welcome(message, settings)
 
@@ -1333,7 +1340,7 @@ async def handle_phone_input(
             reply_markup=payment_keyboard(settings.admin_contact_url),
         )
         return
-    asyncio.create_task(crm.sync_pending(access_repository))
+    _spawn(crm.sync_pending(access_repository))
     await _execute_check(
         message,
         state,
@@ -1381,7 +1388,7 @@ async def handle_telegram_id_input(
             reply_markup=payment_keyboard(settings.admin_contact_url),
         )
         return
-    asyncio.create_task(crm.sync_pending(access_repository))
+    _spawn(crm.sync_pending(access_repository))
     await _execute_check(
         message,
         state,
