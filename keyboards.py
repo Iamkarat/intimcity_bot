@@ -15,13 +15,14 @@ def intro_keyboard(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="Подписаться на PRESIDENT FORUM ↗",
+                    text="Подписаться на PRESIDENT SCHOOL ↗",
                     url=channel_url,
+                    style="success",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="PRESIDENT SCHOOL ↗",
+                    text="PRESIDENT FORUM ↗",
                     url="https://presidentmodel.io/forum/#qa",
                 )
             ],

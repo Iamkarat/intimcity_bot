@@ -429,8 +429,8 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(
             intro_texts,
             [
-                "Подписаться на PRESIDENT FORUM ↗",
-                "PRESIDENT SCHOOL ↗",
+                "Подписаться на PRESIDENT SCHOOL ↗",
+                "PRESIDENT FORUM ↗",
                 "Проверить подписку",
             ],
         )
@@ -438,6 +438,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
             intro_callbacks,
             [None, None, "access:check_subscription"],
         )
+        self.assertEqual(intro.inline_keyboard[0][0].style, "success")
         self.assertEqual(
             intro_urls,
             [
