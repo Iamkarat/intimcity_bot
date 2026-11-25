@@ -456,9 +456,11 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
             res_texts,
             [
                 ["🟡 Не были", "🟢 Проходящие", "🔴 Геморы"],
-                ["🔄 Новая проверка", "🏠 Главное меню"],
+                ["Лист ожидания"],
             ],
         )
+        self.assertEqual(res_kb.inline_keyboard[1][0].style, "primary")
+        self.assertEqual(res_kb.inline_keyboard[1][0].callback_data, "wait:abc123")
 
 
 class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
@@ -949,6 +951,69 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                     )
             finally:
                 svc._lock.release()
+
+
+    async def test_waiting_list_archives_and_reminds_with_the_whole_pack(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79991112233",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+            )
+            ctx = bot_module.ActiveCheckContext(
+                user_id=111111,
+                chat_id=100,
+                result_message_id=1,
+                report=report,
+                displayed_text="карточка гостя",
+            )
+            token = self.active_checks.put(ctx)
+            callback = MagicMock()
+            callback.data = f"wait:{token}"
+            callback.from_user = SimpleNamespace(id=111111)
+            callback.answer = AsyncMock()
+
+            await bot_module.cb_waiting_list(callback, self.active_checks, repository)
+
+            self.assertIsNotNone(ctx.waiting_id)
+            self.assertEqual(
+                repository.open_waiting_items(111111)[0].message_text,
+                "карточка гостя",
+            )
+            self.assertEqual(
+                await bot_module.dispatch_waiting_reminders(
+                    self.bot, repository, self.active_checks
+                ),
+                0,
+            )
+
+            repository.add_waiting_item(
+                111111,
+                100,
+                "вторая карточка",
+                bot_module.dump_report(report),
+                remind_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+            )
+            sent = await bot_module.dispatch_waiting_reminders(
+                self.bot, repository, self.active_checks
+            )
+            self.assertEqual(sent, 1)
+            texts = [call.args[1] for call in self.bot.send_message.await_args_list]
+            self.assertTrue(any("не сможем продолжить" in text for text in texts))
+            self.assertTrue(any("карточка гостя" in text for text in texts))
+            self.assertTrue(any("вторая карточка" in text for text in texts))
+            self.assertEqual(
+                await bot_module.dispatch_waiting_reminders(
+                    self.bot, repository, self.active_checks
+                ),
+                0,
+            )
+            repository.close()
+
 
 
 if __name__ == "__main__":

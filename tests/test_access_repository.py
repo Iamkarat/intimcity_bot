@@ -127,5 +127,37 @@ class TestAccessRepository(unittest.TestCase):
         self.assertFalse(self.repository.get_user(5001).is_active)
 
 
+    def test_waiting_list_blocks_only_after_deadline(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        fresh = self.repository.add_waiting_item(
+            6001,
+            60,
+            "свежая карточка",
+            "{}",
+            remind_at=now + timedelta(hours=3),
+        )
+        self.assertEqual(self.repository.waiting_blocks(6001), [])
+        self.assertEqual(self.repository.due_unreminded_waiting_items(), [])
+
+        overdue = self.repository.add_waiting_item(
+            6001,
+            60,
+            "старая карточка",
+            "{}",
+            remind_at=now - timedelta(minutes=1),
+        )
+        blocked = self.repository.waiting_blocks(6001)
+        self.assertEqual([item.id for item in blocked], [fresh, overdue])
+        due = self.repository.due_unreminded_waiting_items()
+        self.assertEqual([item.id for item in due], [overdue])
+
+        self.repository.resolve_waiting_item(overdue)
+        self.assertEqual(self.repository.waiting_blocks(6001), [])
+        self.assertEqual(self.repository.open_waiting_items(6001)[0].id, fresh)
+
+
+
 if __name__ == "__main__":
     unittest.main()

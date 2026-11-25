@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 import secrets
@@ -37,7 +38,7 @@ from keyboards import (
     result_keyboard,
     role_keyboard,
 )
-from services.access_repository import AccessRepository
+from services.access_repository import AccessRepository, WaitingItem
 from services.intimcity import (
     MAX_COMMENT_LENGTH,
     CheckType,
@@ -55,6 +56,8 @@ from services.google_sheets import GoogleSheetsCRM
 from services.parser import (
     CheckReport,
     CheckStats,
+    DateCheckEntry,
+    ModelReview,
     TELEGRAM_MAX_MESSAGE_LEN,
     format_check_report,
     split_telegram_messages,
@@ -122,6 +125,9 @@ class ActiveCheckContext:
     resolve_task: asyncio.Task[None] | None = None
     secondary_lookup_text: str | None = None
     analysis_text: str | None = None
+    waiting_id: int | None = None
+    displayed_text: str = ""
+    displayed_parse_mode: str | None = None
 
 
 class ActiveCheckStore:
@@ -144,6 +150,186 @@ class ActiveCheckStore:
 
     def remove(self, token: str) -> None:
         self._items.pop(token, None)
+
+
+WAITING_SAVED_ALERT = (
+    "Контакт в листе ожидания. Отметьте статус в течение 3 часов, "
+    "иначе новые проверки остановятся."
+)
+WAITING_BLOCK_TEXT = (
+    "Мы не сможем продолжить, пока вы не поставите кнопку под ответом.\n\n"
+    "Отметьте «Не были», «Проходящие» или «Геморы» по контактам ниже. "
+    "После этого можно снова проверять."
+)
+
+
+def dump_report(report: CheckReport) -> str:
+    return json.dumps(
+        {
+            "check_type": report.check_type,
+            "query": report.query,
+            "stats": {
+                "total": report.stats.total,
+                "not_visited": report.stats.not_visited,
+                "passed": report.stats.passed,
+                "unmarked": report.stats.unmarked,
+                "gemor": report.stats.gemor,
+                "virt": report.stats.virt,
+                "history": [
+                    {
+                        "date": item.date,
+                        "not_visited": item.not_visited,
+                        "passed": item.passed,
+                        "unmarked": item.unmarked,
+                        "gemor": item.gemor,
+                        "virt": item.virt,
+                    }
+                    for item in report.stats.history
+                ],
+            },
+            "reviews": [
+                {"date": rev.date, "category": rev.category, "text": rev.text}
+                for rev in report.reviews
+            ],
+            "record_id": report.record_id,
+            "record_ambiguous": report.record_ambiguous,
+            "searchn_url": report.searchn_url,
+        },
+        ensure_ascii=False,
+    )
+
+
+def load_report(payload: str) -> CheckReport:
+    data = json.loads(payload)
+    stats_raw = data.get("stats") if isinstance(data, dict) else {}
+    stats_raw = stats_raw if isinstance(stats_raw, dict) else {}
+    history = tuple(
+        DateCheckEntry(
+            date=str(item.get("date") or ""),
+            not_visited=int(item.get("not_visited") or 0),
+            passed=int(item.get("passed") or 0),
+            unmarked=int(item.get("unmarked") or 0),
+            gemor=int(item.get("gemor") or 0),
+            virt=int(item.get("virt") or 0),
+        )
+        for item in stats_raw.get("history") or []
+        if isinstance(item, dict)
+    )
+    reviews = [
+        ModelReview(
+            date=str(item.get("date") or ""),
+            category=str(item.get("category") or ""),
+            text=str(item.get("text") or ""),
+        )
+        for item in (data.get("reviews") if isinstance(data, dict) else []) or []
+        if isinstance(item, dict)
+    ]
+    record_id = data.get("record_id") if isinstance(data, dict) else None
+    searchn_url = data.get("searchn_url") if isinstance(data, dict) else None
+    return CheckReport(
+        check_type=str(data.get("check_type") or "phone") if isinstance(data, dict) else "phone",
+        query=str(data.get("query") or "") if isinstance(data, dict) else "",
+        stats=CheckStats(
+            total=int(stats_raw.get("total") or 0),
+            not_visited=int(stats_raw.get("not_visited") or 0),
+            passed=int(stats_raw.get("passed") or 0),
+            unmarked=int(stats_raw.get("unmarked") or 0),
+            gemor=int(stats_raw.get("gemor") or 0),
+            virt=int(stats_raw.get("virt") or 0),
+            history=history,
+        ),
+        reviews=reviews,
+        record_id=str(record_id) if record_id else None,
+        record_ambiguous=bool(data.get("record_ambiguous")) if isinstance(data, dict) else False,
+        searchn_url=str(searchn_url) if searchn_url else None,
+    )
+
+
+def _archive_waiting(
+    access_repository: AccessRepository,
+    ctx: ActiveCheckContext,
+) -> int:
+    item_id = access_repository.add_waiting_item(
+        telegram_id=ctx.user_id,
+        chat_id=ctx.chat_id,
+        message_text=ctx.displayed_text,
+        report_json=dump_report(ctx.report),
+        parse_mode=ctx.displayed_parse_mode or "",
+    )
+    ctx.waiting_id = item_id
+    return item_id
+
+
+async def _send_waiting_pack(
+    bot: Bot,
+    items: list[WaitingItem],
+    active_checks: ActiveCheckStore,
+) -> None:
+    if not items:
+        return
+    chat_id = items[0].chat_id
+    await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
+    for item in items:
+        report = load_report(item.report_json)
+        ctx = ActiveCheckContext(
+            user_id=item.telegram_id,
+            chat_id=item.chat_id,
+            result_message_id=0,
+            report=report,
+            waiting_id=item.id,
+            displayed_text=item.message_text,
+            displayed_parse_mode=item.parse_mode or None,
+        )
+        token = active_checks.put(ctx)
+        markup = result_keyboard(report.check_type, token=token, can_mark=True)
+        chunks = split_telegram_messages(item.message_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
+        last = None
+        for index, chunk in enumerate(chunks):
+            last = await bot.send_message(
+                chat_id,
+                chunk,
+                reply_markup=markup if index == len(chunks) - 1 else None,
+                parse_mode=item.parse_mode or None,
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+        if last is not None:
+            ctx.result_message_id = last.message_id
+
+
+async def _stop_for_waiting_list(
+    bot: Bot,
+    user_id: int,
+    access_repository: AccessRepository,
+    active_checks: ActiveCheckStore,
+) -> bool:
+    items = access_repository.waiting_blocks(user_id)
+    if not items:
+        return False
+    await _send_waiting_pack(bot, items, active_checks)
+    return True
+
+
+async def dispatch_waiting_reminders(
+    bot: Bot,
+    access_repository: AccessRepository,
+    active_checks: ActiveCheckStore,
+) -> int:
+    due_ids_by_user: dict[int, list[int]] = {}
+    for item in access_repository.due_unreminded_waiting_items():
+        due_ids_by_user.setdefault(item.telegram_id, []).append(item.id)
+    sent = 0
+    for user_id, due_ids in due_ids_by_user.items():
+        pack = access_repository.open_waiting_items(user_id)
+        if not pack:
+            continue
+        try:
+            await _send_waiting_pack(bot, pack, active_checks)
+        except Exception:
+            logger.warning("Waiting-list reminder failed for user %s.", user_id)
+            continue
+        access_repository.mark_waiting_reminded(due_ids)
+        sent += 1
+    return sent
 
 
 class AllowedUsersMiddleware(BaseMiddleware):
@@ -422,6 +608,7 @@ async def _resolve_record_background(
     check_type: CheckType,
     query: str,
     before_ids: set[str],
+    access_repository: AccessRepository | None = None,
 ) -> None:
     try:
         record_id, record_ambiguous, searchn_url = await intimcity.resolve_record_id(
@@ -438,6 +625,8 @@ async def _resolve_record_background(
             record_ambiguous=record_ambiguous,
             searchn_url=searchn_url,
         )
+        if ctx.waiting_id is not None and access_repository is not None:
+            access_repository.update_waiting_report(ctx.waiting_id, dump_report(ctx.report))
     except Exception:
         logger.warning("Background record_id resolution failed.")
 
@@ -451,6 +640,7 @@ async def _execute_check(
     query: str,
     secondary_lookup: VoidLookup | None = None,
     gpt_analyzer: GPTAnalyzer | None = None,
+    access_repository: AccessRepository | None = None,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
@@ -562,8 +752,12 @@ async def _execute_check(
         is_multipart=len(chunks) > 1,
         secondary_lookup_text=lookup_text,
         analysis_text=analysis_text,
+        displayed_text=formatted,
+        displayed_parse_mode=parse_mode,
     )
     token = active_checks.put(ctx)
+    if access_repository is not None and ctx.user_id:
+        _archive_waiting(access_repository, ctx)
     markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
@@ -592,7 +786,9 @@ async def _execute_check(
 
     # Resolve record_id in background after user already received the result
     ctx.resolve_task = asyncio.create_task(
-        _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
+        _resolve_record_background(
+            intimcity, ctx, check_type, query, before_ids, access_repository
+        )
     )
 
 
@@ -1041,7 +1237,18 @@ async def cb_main_menu(
 
 
 @router.callback_query(F.data == "check:phone")
-async def cb_check_phone(callback: CallbackQuery, state: FSMContext) -> None:
+async def cb_check_phone(
+    callback: CallbackQuery,
+    state: FSMContext,
+    bot: Bot,
+    access_repository: AccessRepository,
+    active_checks: ActiveCheckStore,
+) -> None:
+    if await _stop_for_waiting_list(
+        bot, callback.from_user.id, access_repository, active_checks
+    ):
+        await callback.answer()
+        return
     await state.clear()
     await state.set_state(CheckStates.waiting_phone)
     await callback.answer()
@@ -1070,6 +1277,7 @@ async def handle_phone_input(
     settings: Settings,
     access_repository: AccessRepository,
     crm: GoogleSheetsCRM,
+    bot: Bot,
     secondary_lookup: VoidLookup | None = None,
     gpt_analyzer: GPTAnalyzer | None = None,
 ) -> None:
@@ -1079,6 +1287,10 @@ async def handle_phone_input(
             "Некорректный формат номера телефона.\n"
             "Введите номер в формате +79991234567:"
         )
+        return
+    if message.from_user and await _stop_for_waiting_list(
+        bot, message.from_user.id, access_repository, active_checks
+    ):
         return
     if (
         message.from_user
@@ -1101,6 +1313,7 @@ async def handle_phone_input(
         phone,
         secondary_lookup,
         gpt_analyzer,
+        access_repository,
     )
 
 
@@ -1113,6 +1326,7 @@ async def handle_telegram_id_input(
     settings: Settings,
     access_repository: AccessRepository,
     crm: GoogleSheetsCRM,
+    bot: Bot,
 ) -> None:
     telegram_id = validate_telegram_id(message.text or "")
     if telegram_id is None:
@@ -1121,6 +1335,10 @@ async def handle_telegram_id_input(
             "Введите числовой Telegram ID (только цифры):\n\n"
             "Узнать Telegram ID можно через @username_to_id_bot"
         )
+        return
+    if message.from_user and await _stop_for_waiting_list(
+        bot, message.from_user.id, access_repository, active_checks
+    ):
         return
     if (
         message.from_user
@@ -1135,8 +1353,39 @@ async def handle_telegram_id_input(
         return
     asyncio.create_task(crm.sync_pending(access_repository))
     await _execute_check(
-        message, state, intimcity, active_checks, CheckType.TELEGRAM, telegram_id
+        message,
+        state,
+        intimcity,
+        active_checks,
+        CheckType.TELEGRAM,
+        telegram_id,
+        access_repository=access_repository,
     )
+
+
+@router.callback_query(F.data.startswith("wait:"))
+async def cb_waiting_list(
+    callback: CallbackQuery,
+    active_checks: ActiveCheckStore,
+    access_repository: AccessRepository,
+) -> None:
+    token = (callback.data or "").split(":", 1)[1] if callback.data else ""
+    ctx = active_checks.get(token)
+    if ctx is None or ctx.user_id != callback.from_user.id:
+        await callback.answer(
+            "Данные этой проверки устарели. Выполните новую проверку.",
+            show_alert=True,
+        )
+        return
+    if ctx.saved:
+        await callback.answer(
+            "Статус для этой записи уже был сохранён.",
+            show_alert=True,
+        )
+        return
+    if ctx.waiting_id is None and ctx.displayed_text:
+        _archive_waiting(access_repository, ctx)
+    await callback.answer(WAITING_SAVED_ALERT, show_alert=True)
 
 
 @router.callback_query(F.data.startswith("st:"))
@@ -1338,6 +1587,7 @@ async def cb_confirm_save_status(
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
     gpt_analyzer: GPTAnalyzer | None = None,
+    access_repository: AccessRepository | None = None,
 ) -> None:
     data = await state.get_data()
     token = data.get("pending_token", "")
@@ -1407,6 +1657,8 @@ async def cb_confirm_save_status(
     # Success: mark saved, drop ephemeral context, clear FSM state (no history stored)
     ctx.saved = True
     ctx.saving = False
+    if ctx.waiting_id is not None and access_repository is not None:
+        access_repository.resolve_waiting_item(ctx.waiting_id)
     active_checks.remove(token)
     await state.clear()
 
@@ -1535,6 +1787,7 @@ async def run_bot(settings: Settings) -> None:
 
     warmup_task: asyncio.Task[None] | None = None
     crm_sync_task: asyncio.Task[None] | None = None
+    waiting_task: asyncio.Task[None] | None = None
 
     async def _warmup_intimcity() -> None:
         try:
@@ -1551,17 +1804,28 @@ async def run_bot(settings: Settings) -> None:
                 logger.warning("Background CRM sync failed.")
             await asyncio.sleep(60)
 
+    async def _waiting_loop() -> None:
+        while True:
+            try:
+                await dispatch_waiting_reminders(bot, access_repository, active_checks)
+            except Exception:
+                logger.warning("Waiting-list reminder loop failed.")
+            await asyncio.sleep(60)
+
     async def on_startup() -> None:
-        nonlocal warmup_task, crm_sync_task
+        nonlocal warmup_task, crm_sync_task, waiting_task
         gpt_analyzer.set_custom_emoji_ids(await load_custom_emoji_ids(bot))
         warmup_task = asyncio.create_task(_warmup_intimcity())
         crm_sync_task = asyncio.create_task(_crm_sync_loop())
+        waiting_task = asyncio.create_task(_waiting_loop())
 
     async def on_shutdown() -> None:
         if warmup_task is not None and not warmup_task.done():
             warmup_task.cancel()
         if crm_sync_task is not None and not crm_sync_task.done():
             crm_sync_task.cancel()
+        if waiting_task is not None and not waiting_task.done():
+            waiting_task.cancel()
         await intimcity.close()
         access_repository.close()
 

@@ -135,19 +135,16 @@ def result_keyboard(
             ]
         )
 
-    new_check_callback = f"check:{check_type}" if check_type else "action:main_menu"
-    rows.append(
-        [
-            InlineKeyboardButton(
-                text="🔄 Новая проверка",
-                callback_data=new_check_callback,
-            ),
-            InlineKeyboardButton(
-                text="🏠 Главное меню",
-                callback_data="action:main_menu",
-            ),
-        ]
-    )
+    if token:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="Лист ожидания",
+                    callback_data=f"wait:{token}",
+                    style="primary",
+                )
+            ]
+        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

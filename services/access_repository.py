@@ -57,6 +57,20 @@ class UserAccess:
 
 
 @dataclass(frozen=True)
+class WaitingItem:
+    id: int
+    telegram_id: int
+    chat_id: int
+    message_text: str
+    parse_mode: str
+    report_json: str
+    created_at: str
+    remind_at: str
+    reminded_at: str | None
+    resolved_at: str | None
+
+
+@dataclass(frozen=True)
 class ActivationResult:
     ok: bool
     message: str
@@ -123,6 +137,22 @@ class AccessRepository:
                 FOREIGN KEY(telegram_id) REFERENCES users(telegram_id)
                     ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS waiting_list (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                message_text TEXT NOT NULL,
+                parse_mode TEXT NOT NULL DEFAULT '',
+                report_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                remind_at TEXT NOT NULL,
+                reminded_at TEXT,
+                resolved_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_waiting_open
+            ON waiting_list(telegram_id, remind_at)
+            WHERE resolved_at IS NULL;
             """
         )
         key_columns = {
@@ -393,6 +423,117 @@ class AccessRepository:
 
     def mark_synced(self, telegram_id: int) -> None:
         self._db.execute("DELETE FROM crm_outbox WHERE telegram_id=?", (telegram_id,))
+
+    def add_waiting_item(
+        self,
+        telegram_id: int,
+        chat_id: int,
+        message_text: str,
+        report_json: str,
+        parse_mode: str = "",
+        *,
+        remind_at: datetime | None = None,
+    ) -> int:
+        created = _now()
+        due = remind_at or (created + timedelta(hours=3))
+        cursor = self._db.execute(
+            """
+            INSERT INTO waiting_list(
+                telegram_id, chat_id, message_text, parse_mode, report_json,
+                created_at, remind_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                telegram_id,
+                chat_id,
+                message_text,
+                parse_mode,
+                report_json,
+                _iso(created),
+                _iso(due),
+            ),
+        )
+        return int(cursor.lastrowid)
+
+    def update_waiting_report(self, item_id: int, report_json: str) -> None:
+        self._db.execute(
+            """
+            UPDATE waiting_list SET report_json=?
+            WHERE id=? AND resolved_at IS NULL
+            """,
+            (report_json, item_id),
+        )
+
+    def resolve_waiting_item(self, item_id: int) -> None:
+        self._db.execute(
+            """
+            UPDATE waiting_list SET resolved_at=?
+            WHERE id=? AND resolved_at IS NULL
+            """,
+            (_iso(), item_id),
+        )
+
+    def _waiting_item(self, row: sqlite3.Row) -> WaitingItem:
+        return WaitingItem(
+            id=int(row["id"]),
+            telegram_id=int(row["telegram_id"]),
+            chat_id=int(row["chat_id"]),
+            message_text=row["message_text"],
+            parse_mode=row["parse_mode"],
+            report_json=row["report_json"],
+            created_at=row["created_at"],
+            remind_at=row["remind_at"],
+            reminded_at=row["reminded_at"],
+            resolved_at=row["resolved_at"],
+        )
+
+    def open_waiting_items(self, telegram_id: int) -> list[WaitingItem]:
+        rows = self._db.execute(
+            """
+            SELECT * FROM waiting_list
+            WHERE telegram_id=? AND resolved_at IS NULL
+            ORDER BY id
+            """,
+            (telegram_id,),
+        ).fetchall()
+        return [self._waiting_item(row) for row in rows]
+
+    def waiting_blocks(self, telegram_id: int) -> list[WaitingItem]:
+        """All open contacts once any of them is due for a reminder."""
+        items = self.open_waiting_items(telegram_id)
+        now = _now()
+        for item in items:
+            try:
+                due = datetime.fromisoformat(item.remind_at)
+            except ValueError:
+                continue
+            if due <= now:
+                return items
+        return []
+
+    def due_unreminded_waiting_items(self) -> list[WaitingItem]:
+        rows = self._db.execute(
+            """
+            SELECT * FROM waiting_list
+            WHERE resolved_at IS NULL
+              AND reminded_at IS NULL
+              AND remind_at <= ?
+            ORDER BY telegram_id, id
+            """,
+            (_iso(),),
+        ).fetchall()
+        return [self._waiting_item(row) for row in rows]
+
+    def mark_waiting_reminded(self, item_ids: list[int]) -> None:
+        now = _iso()
+        for item_id in item_ids:
+            self._db.execute(
+                """
+                UPDATE waiting_list SET reminded_at=?
+                WHERE id=? AND reminded_at IS NULL
+                """,
+                (now, item_id),
+            )
 
     def mark_sync_failed(self, telegram_id: int) -> None:
         self._db.execute(
