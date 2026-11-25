@@ -101,7 +101,7 @@ def main_menu_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="Новый гость",
+                    text="🟢 Новый гость",
                     callback_data="check:phone",
                     style="success",
                 )
@@ -139,7 +139,7 @@ def result_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="Лист ожидания",
+                    text="📋 Лист ожидания",
                     callback_data=f"wait:{token}",
                     style="primary",
                 )
@@ -194,7 +194,7 @@ def premium_amount_keyboard(token: str) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text="Новый гость",
+                    text="🟢 Новый гость",
                     callback_data=f"prem:skip:{token}",
                     style="success",
                 )

@@ -78,12 +78,18 @@ class GoogleSheetsCRM:
             if user.quota_remaining is None
             else user.quota_remaining
         )
+        if user.role == "agency":
+            role = "Агентство"
+        elif user.role == "model":
+            role = "Модель"
+        else:
+            role = "Заявка"
         return [
             user.first_seen,
             str(user.telegram_id),
             f"@{user.username}" if user.username else "",
             user.phone,
-            "Модель" if user.role == "model" else "Агентство",
+            role,
             user.comment,
             user.website,
             user.status,
@@ -93,9 +99,21 @@ class GoogleSheetsCRM:
             user.revenue,
         ]
 
+    def _delete_telegram_row(self, worksheet: Any, telegram_id: str) -> None:
+        try:
+            cell = worksheet.find(telegram_id, in_column=2)
+        except Exception as exc:
+            if type(exc).__name__ != "CellNotFound":
+                raise
+            return
+        if cell:
+            worksheet.delete_rows(cell.row)
+
     def _upsert_sync(self, user: UserAccess) -> None:
         worksheets = self._connect()
         title = "Агентства" if user.role == "agency" else "Модели"
+        if user.role == "agency":
+            self._delete_telegram_row(worksheets["Модели"], str(user.telegram_id))
         worksheet = worksheets[title]
         try:
             cell = worksheet.find(str(user.telegram_id), in_column=2)
@@ -114,7 +132,7 @@ class GoogleSheetsCRM:
             return 0
         synced = 0
         for user in repository.pending_sync_users():
-            if user is None or not user.role:
+            if user is None or not user.phone:
                 continue
             try:
                 await asyncio.to_thread(self._upsert_sync, user)

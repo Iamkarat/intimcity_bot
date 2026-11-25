@@ -898,6 +898,7 @@ async def handle_onboarding_contact(
     state: FSMContext,
     settings: Settings,
     access_repository: AccessRepository,
+    crm: GoogleSheetsCRM | None = None,
 ) -> None:
     contact = message.contact
     if (
@@ -966,6 +967,8 @@ async def handle_onboarding_contact(
         "После оплаты нажмите «Ввести ключ».",
         reply_markup=payment_keyboard(settings.admin_contact_url),
     )
+    if crm is not None:
+        asyncio.create_task(crm.sync_pending(access_repository))
 
 
 @router.callback_query(F.data == "access:enter_key")
@@ -1412,7 +1415,13 @@ async def cb_waiting_list(
         return
     if ctx.waiting_id is None and ctx.displayed_text:
         _archive_waiting(access_repository, ctx)
-    await callback.answer(WAITING_SAVED_ALERT, show_alert=True)
+    await callback.answer()
+    if callback.message:
+        await callback.message.answer(
+            "✅ Контакт добавлен в лист ожидания.\n\n"
+            "Отметьте статус в течение 3 часов, иначе новые проверки остановятся.",
+            reply_markup=main_menu_keyboard(),
+        )
 
 
 @router.callback_query(F.data.startswith("st:"))

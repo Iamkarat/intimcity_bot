@@ -444,7 +444,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         texts = [btn.text for row in kb.inline_keyboard for btn in row]
         callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
         urls = [btn.url for row in kb.inline_keyboard for btn in row]
-        self.assertEqual(texts, ["Новый гость"])
+        self.assertEqual(texts, ["🟢 Новый гость"])
         self.assertEqual(kb.inline_keyboard[0][0].style, "success")
         self.assertEqual(callbacks, ["check:phone"])
         self.assertEqual(urls, [None])
@@ -456,7 +456,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
             res_texts,
             [
                 ["🟡 Не были", "🟢 Проходящие", "🔴 Геморы"],
-                ["Лист ожидания"],
+                ["📋 Лист ожидания"],
             ],
         )
         self.assertEqual(res_kb.inline_keyboard[1][0].style, "primary")
@@ -976,8 +976,15 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             callback.data = f"wait:{token}"
             callback.from_user = SimpleNamespace(id=111111)
             callback.answer = AsyncMock()
+            callback.message = MagicMock()
+            callback.message.answer = AsyncMock()
 
             await bot_module.cb_waiting_list(callback, self.active_checks, repository)
+            sent = callback.message.answer.await_args.args[0]
+            self.assertIn("добавлен в лист ожидания", sent)
+            button = callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+            self.assertEqual(button.text, "🟢 Новый гость")
+            self.assertEqual(button.callback_data, "check:phone")
 
             self.assertIsNotNone(ctx.waiting_id)
             self.assertEqual(
@@ -1070,7 +1077,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         labels = [button.text for row in keyboard.inline_keyboard for button in row]
         self.assertEqual(
             labels,
-            ["от 1 до 30 тыс.", "от 30 до 70 тыс.", "от 70 до 100 тыс.", "Новый гость"],
+            ["от 1 до 30 тыс.", "от 30 до 70 тыс.", "от 70 до 100 тыс.", "🟢 Новый гость"],
         )
         self.assertEqual(keyboard.inline_keyboard[3][0].style, "success")
 
