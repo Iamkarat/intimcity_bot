@@ -451,9 +451,10 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         texts = [btn.text for row in kb.inline_keyboard for btn in row]
         callbacks = [btn.callback_data for row in kb.inline_keyboard for btn in row]
         urls = [btn.url for row in kb.inline_keyboard for btn in row]
-        self.assertEqual(texts, ["📞 Телефон", "✈️ Telegram ID", "President Probiv"])
-        self.assertEqual(callbacks, ["check:phone", "check:telegram", None])
-        self.assertEqual(urls, [None, None, "https://t.me/Presidentprobiv_bot"])
+        self.assertEqual(texts, ["Новый гость"])
+        self.assertEqual(kb.inline_keyboard[0][0].style, "success")
+        self.assertEqual(callbacks, ["check:phone"])
+        self.assertEqual(urls, [None])
         self.assertEqual([t.value for t in CheckType], ["phone", "telegram"])
 
         res_kb = result_keyboard("phone", token="abc123", can_mark=True)

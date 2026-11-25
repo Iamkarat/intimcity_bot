@@ -98,12 +98,11 @@ def role_keyboard() -> InlineKeyboardMarkup:
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="📞 Телефон", callback_data="check:phone")],
-            [InlineKeyboardButton(text="✈️ Telegram ID", callback_data="check:telegram")],
             [
                 InlineKeyboardButton(
-                    text="President Probiv",
-                    url="https://t.me/Presidentprobiv_bot",
+                    text="Новый гость",
+                    callback_data="check:phone",
+                    style="success",
                 )
             ],
         ]
