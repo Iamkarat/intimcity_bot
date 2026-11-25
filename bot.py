@@ -53,6 +53,7 @@ from services.gpt_analysis import GPTAnalyzer
 from services.google_sheets import GoogleSheetsCRM
 from services.parser import (
     CheckReport,
+    CheckStats,
     TELEGRAM_MAX_MESSAGE_LEN,
     format_check_report,
     split_telegram_messages,
@@ -442,6 +443,9 @@ async def _execute_check(
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
     lookup_text = None
+    report: CheckReport | None = None
+    before_ids: set[str] = set()
+    city_error: str | None = None
     try:
         if secondary_lookup is None:
             report, before_ids = await intimcity.check_fast(check_type, query)
@@ -456,23 +460,56 @@ async def _execute_check(
             if isinstance(lookup_text, Exception):
                 lookup_text = "Второй источник сейчас недоступен."
             if isinstance(city_result, BaseException):
-                raise city_result
-            report, before_ids = city_result
-        formatted = format_check_report(report)
+                if isinstance(city_result, asyncio.CancelledError):
+                    raise city_result
+                city_error = str(city_result)
+                report = None
+                before_ids = set()
+            else:
+                report, before_ids = city_result
     except (
         ManualVerificationRequiredError,
         IntimCityTimeoutError,
         IntimCityAuthError,
         IntimCityError,
     ) as exc:
-        formatted = format_error_response(str(exc))
+        city_error = str(exc)
         report = None
+        before_ids = set()
     except Exception:
         logger.exception("Unexpected error during check execution.")
-        formatted = format_error_response(
+        city_error = (
             "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
         )
         report = None
+        before_ids = set()
+
+    usable_void = bool(
+        lookup_text
+        and lookup_text
+        not in {
+            "Второй источник сейчас недоступен.",
+            "API второго источника не настроен.",
+        }
+    )
+
+    if report is None and usable_void:
+        # IntimCity пустой/упал — всё равно отдаём VOID-карточку как перваход.
+        report = CheckReport(
+            check_type=check_type.value,
+            query=query,
+            stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+            reviews=[],
+        )
+        before_ids = set()
+        formatted = format_check_report(report)
+    elif report is None:
+        formatted = format_error_response(
+            city_error
+            or "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
+        )
+    else:
+        formatted = format_check_report(report)
 
     analysis_text = None
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
@@ -481,52 +518,59 @@ async def _execute_check(
             format_check_report(report),
             lookup_text,
         )
-    if lookup_text is not None:
+    if lookup_text is not None and report is not None:
         formatted = format_combined_report(formatted, analysis_text)
-    parse_mode = "HTML" if lookup_text is not None else None
+        parse_mode = "HTML"
+    elif report is not None and city_error is None:
+        parse_mode = None
+        formatted = format_check_report(report)
+    else:
+        parse_mode = "HTML" if lookup_text is not None and analysis_text else None
+
     if report is None and lookup_text is None:
         await status_msg.edit_text(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
         return
 
-    chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
-    ctx = None
-    markup = result_keyboard(check_type.value, can_mark=False)
-    if report is not None:
-        ctx = ActiveCheckContext(
-            user_id=message.from_user.id if message.from_user else 0,
-            chat_id=status_msg.chat.id,
-            result_message_id=status_msg.message_id,
-            report=report,
-            before_ids=before_ids,
-            is_multipart=len(chunks) > 1,
-            secondary_lookup_text=lookup_text,
-            analysis_text=analysis_text,
+    if report is None:
+        await status_msg.edit_text(
+            formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
-        token = active_checks.put(ctx)
-        markup = result_keyboard(check_type.value, token=token, can_mark=True)
+        return
+
+    chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
+    ctx = ActiveCheckContext(
+        user_id=message.from_user.id if message.from_user else 0,
+        chat_id=status_msg.chat.id,
+        result_message_id=status_msg.message_id,
+        report=report,
+        before_ids=before_ids,
+        is_multipart=len(chunks) > 1,
+        secondary_lookup_text=lookup_text,
+        analysis_text=analysis_text,
+    )
+    token = active_checks.put(ctx)
+    markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
         await status_msg.edit_text(chunks[0], reply_markup=markup, parse_mode=parse_mode)
     else:
         await status_msg.edit_text(chunks[0], parse_mode=parse_mode)
         last_msg = status_msg
-        for idx, chunk in enumerate(chunks[1:], start=1):
-            is_last = idx == len(chunks) - 1
+        for idx_chunk, chunk in enumerate(chunks[1:], start=1):
+            is_last = idx_chunk == len(chunks) - 1
             last_msg = await message.answer(
                 chunk,
                 reply_markup=markup if is_last else None,
                 parse_mode=parse_mode,
             )
-        if ctx is not None:
-            ctx.result_message_id = last_msg.message_id
+        ctx.result_message_id = last_msg.message_id
 
     # Resolve record_id in background after user already received the result
-    if ctx is not None:
-        ctx.resolve_task = asyncio.create_task(
-            _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
-        )
+    ctx.resolve_task = asyncio.create_task(
+        _resolve_record_background(intimcity, ctx, check_type, query, before_ids)
+    )
 
 
 @router.message(CommandStart())

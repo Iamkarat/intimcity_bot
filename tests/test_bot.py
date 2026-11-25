@@ -177,6 +177,31 @@ class TestParserAndFormatting(unittest.TestCase):
         self.assertEqual(stats, CheckStats(total=0, not_visited=0, passed=0, unmarked=0))
         self.assertEqual(reviews, [])
 
+    def test_missing_declared_total_without_flag_is_pervahod(self) -> None:
+        payload = {
+            "declared_total_text": "",
+            "not_found_in_checked": False,
+            "probivka_rows": [],
+            "gemor_entries": [],
+            "public_notes": [],
+        }
+        stats, reviews = parse_check_result(payload)
+        self.assertEqual(stats.total, 0)
+        self.assertEqual(reviews, [])
+        text = format_check_report(
+            CheckReport(
+                check_type="phone",
+                query="+79882846098",
+                stats=stats,
+                reviews=[],
+            )
+        )
+        self.assertIn("❗ ПЕРВАХОД", text)
+        self.assertIn("0 проверок всего", text)
+        self.assertIn("0 гемора 🔴", text)
+        self.assertIn("Геморы не найдены", text)
+
+
     def test_discrepancy_declared_vs_rows_raises(self) -> None:
         payload = {
             "declared_total_text": "Ранее проверялся: 10 раз",

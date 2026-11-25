@@ -244,7 +244,8 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
     m_total = _DECLARED_TOTAL_RE.search(declared_text)
     if m_total:
         declared_total = int(m_total.group(1))
-    elif not_found_in_checked and not probivka_rows:
+    elif not probivka_rows:
+        # Нет строки «Ранее проверялся» и нет дневных записей — перваход / пустая статистика.
         declared_total = 0
     else:
         raise StatsDiscrepancyError(
@@ -348,6 +349,28 @@ def format_check_report(
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
     stats = report.stats
+    if (
+        stats.total == 0
+        and not stats.history
+        and not report.reviews
+        and stats.passed == 0
+        and stats.not_visited == 0
+        and stats.unmarked == 0
+        and stats.gemor == 0
+        and stats.virt == 0
+    ):
+        sections = [
+            "❗ ПЕРВАХОД",
+            "0 проверок всего\n"
+            "0 проходки ✅\n"
+            "0 не был ⚪️\n"
+            "0 гемора 🔴",
+            "Геморы не найдены",
+        ]
+        if applied_status_note:
+            sections.append(applied_status_note)
+        return "\n\n".join(sections).strip()
+
     sections: list[str] = []
 
     history_lines = _format_history_lines(stats.history)
