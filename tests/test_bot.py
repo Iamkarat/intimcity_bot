@@ -92,9 +92,6 @@ class TestParserAndFormatting(unittest.TestCase):
         report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
         text = format_check_report(report)
         expected = (
-            "01.10.2025 10 не был ⚪️\n"
-            "02.10.2025 2 проходящий✅\n"
-            "02.10.2025 8 не был ⚪️\n"
             "03.10.2025 15 не был ⚪️\n"
             "04.10.2025 2 проходящий✅\n"
             "05.10.2025 не был ⚪️\n\n"
@@ -128,7 +125,6 @@ class TestParserAndFormatting(unittest.TestCase):
         report = CheckReport(check_type="phone", query="+79990000000", stats=stats, reviews=reviews)
         text = format_check_report(report)
         expected = (
-            "10.02.2024 проходящий✅\n"
             "29.09.2024 не был ⚪️\n"
             "16.12.2024 не был ⚪️\n"
             "21.11.2026 не был ⚪️\n"

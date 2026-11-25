@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 TELEGRAM_MAX_MESSAGE_LEN = 4096
@@ -324,6 +325,25 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
     return stats, reviews
 
 
+def _recent_visits(
+    history: tuple[DateCheckEntry, ...],
+    limit: int = 3,
+) -> tuple[DateCheckEntry, ...]:
+    """Last confirmed visits, oldest to newest. Status does not matter."""
+    ordered = sorted(
+        history,
+        key=lambda entry: _parse_history_date(entry.date),
+    )
+    return tuple(ordered[-limit:])
+
+
+def _parse_history_date(value: str) -> datetime:
+    try:
+        return datetime.strptime(value, "%d.%m.%Y")
+    except ValueError:
+        return datetime.min
+
+
 def _format_history_lines(history: tuple[DateCheckEntry, ...]) -> list[str]:
     lines: list[str] = []
     for entry in history:
@@ -373,7 +393,7 @@ def format_check_report(
 
     sections: list[str] = []
 
-    history_lines = _format_history_lines(stats.history)
+    history_lines = _format_history_lines(_recent_visits(stats.history))
     if history_lines:
         sections.append("\n".join(history_lines))
 
