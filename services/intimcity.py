@@ -66,7 +66,7 @@ class RecordStatus(StrEnum):
     @property
     def label(self) -> str:
         return {
-            RecordStatus.NEBIL: "🟡 Не были",
+            RecordStatus.NEBIL: "⚪ Не были",
             RecordStatus.PROHOD: "🟢 Проходящие",
             RecordStatus.GEMOR: "🔴 Геморы",
         }[self]

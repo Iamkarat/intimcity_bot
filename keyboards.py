@@ -121,7 +121,7 @@ def result_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🟡 Не были",
+                    text="⚪ Не были",
                     callback_data=f"st:nebil:{token}",
                 ),
                 InlineKeyboardButton(

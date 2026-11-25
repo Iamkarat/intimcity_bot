@@ -455,7 +455,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(
             res_texts,
             [
-                ["🟡 Не были", "🟢 Проходящие", "🔴 Геморы"],
+                ["⚪ Не были", "🟢 Проходящие", "🔴 Геморы"],
                 ["📋 Лист ожидания"],
             ],
         )
