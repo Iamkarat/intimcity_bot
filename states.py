@@ -12,5 +12,6 @@ class OnboardingStates(StatesGroup):
     waiting_contact = State()
     waiting_key = State()
     waiting_model_comment = State()
+    waiting_model_video = State()
     waiting_agency_website = State()
     waiting_agency_comment = State()

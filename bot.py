@@ -23,7 +23,6 @@ from aiogram.types import (
     FSInputFile,
     LinkPreviewOptions,
     Message,
-    ReplyKeyboardRemove,
     TelegramObject,
 )
 
@@ -112,6 +111,17 @@ PAYMENT_TEXT = (
     "Контакт подтверждён.\n\n"
     "Доступ на 30 дней включает 300 запросов и стоит $50.\n"
     "Напишите администратору, оплатите доступ и получите одноразовый ключ."
+)
+
+MODEL_VIDEO_TEXT = (
+    "Запишите короткий видеокружок, чтобы подтвердить, что заявка ваша. "
+    "Покажите лицо целиком при хорошем освещении и отправьте кружок сюда."
+)
+
+MODEL_PAYMENT_TEXT = (
+    "Заявка с видеокружком отправлена на проверку. "
+    "Доступ на 30 дней и 300 запросов стоит $50. "
+    "После оплаты администратор пришлёт ключ."
 )
 
 MAX_ACTIVE_CONTEXTS = 50
@@ -1268,9 +1278,10 @@ async def handle_onboarding_contact(
         if settings.admin_notifications_chat_id
         else list(settings.allowed_user_ids)
     )
+    anchors: list[tuple[int, int]] = []
     for chat_id in notification_chats:
         try:
-            await message.bot.send_message(
+            sent = await message.bot.send_message(
                 chat_id,
                 "💳 <b>Новая заявка PRESIDENT SCORE</b>\n\n"
                 f"Telegram: @{html.escape(message.from_user.username or 'нет')}\n"
@@ -1283,18 +1294,15 @@ async def handle_onboarding_contact(
             )
         except Exception:
             logger.warning("Could not send payment application to %s.", chat_id)
+            continue
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            anchors.append((chat_id, message_id))
+    access_repository.set_application_anchors(message.from_user.id, anchors)
     await state.clear()
     await message.answer(
-        f"{PAYMENT_TEXT}\n\n"
-        f"Ваш ID заявки: <code>{message.from_user.id}</code>\n"
-        "Заявка и персональный ключ уже переданы администратору. "
-        "После оплаты отправьте ему этот ID.",
-        reply_markup=ReplyKeyboardRemove(),
-        parse_mode="HTML",
-    )
-    await message.answer(
-        "После оплаты нажмите «Ввести ключ».",
-        reply_markup=payment_keyboard(settings.admin_contact_url),
+        "Номер сохранён. Выберите, кто вы:",
+        reply_markup=role_keyboard(),
     )
     if crm is not None:
         _spawn(crm.sync_pending(access_repository))
@@ -1315,6 +1323,8 @@ async def handle_access_key(
     message: Message,
     state: FSMContext,
     access_repository: AccessRepository,
+    settings: Settings | None = None,
+    crm: GoogleSheetsCRM | None = None,
 ) -> None:
     if not message.from_user:
         return
@@ -1325,6 +1335,25 @@ async def handle_access_key(
     if not result.ok:
         await message.answer(f"{result.message}\nПроверьте ключ и отправьте снова.")
         return
+    access = access_repository.get_user(message.from_user.id)
+    role = access.role if access is not None else ""
+    if role == "agency":
+        await state.set_state(OnboardingStates.waiting_agency_website)
+        await message.answer(
+            f"Ключ активирован: 30 дней, {result.quota} запросов.\n\n"
+            "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
+        )
+        return
+    if role == "model" and settings is not None:
+        await _finish_onboarding(
+            message,
+            state,
+            settings,
+            access_repository,
+            crm,
+            role="model",
+        )
+        return
     await state.clear()
     await message.answer(
         f"Ключ активирован: 30 дней, {result.quota} запросов.\n\n"
@@ -1334,23 +1363,87 @@ async def handle_access_key(
 
 
 @router.callback_query(F.data == "access:role:model")
-async def cb_role_model(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.set_state(OnboardingStates.waiting_model_comment)
+async def cb_role_model(
+    callback: CallbackQuery,
+    state: FSMContext,
+    access_repository: AccessRepository,
+) -> None:
+    access_repository.set_role(callback.from_user.id, "model")
+    await state.set_state(OnboardingStates.waiting_model_video)
     await callback.answer()
     if callback.message:
-        await callback.message.answer(
-            "Расскажите кратко о себе или отправьте «-», чтобы пропустить:"
-        )
+        await callback.message.answer(MODEL_VIDEO_TEXT)
 
 
 @router.callback_query(F.data == "access:role:agency")
-async def cb_role_agency(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.set_state(OnboardingStates.waiting_agency_website)
+async def cb_role_agency(
+    callback: CallbackQuery,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    access_repository.set_role(callback.from_user.id, "agency")
+    await state.clear()
     await callback.answer()
     if callback.message:
         await callback.message.answer(
-            "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
+            f"{PAYMENT_TEXT}\n\n"
+            f"Ваш ID заявки: <code>{callback.from_user.id}</code>\n"
+            "Заявка и персональный ключ уже переданы администратору. "
+            "После оплаты отправьте ему этот ID.",
+            reply_markup=payment_keyboard(settings.admin_contact_url),
+            parse_mode="HTML",
         )
+        await callback.message.answer(
+            "После оплаты нажмите «Ввести ключ».",
+            reply_markup=payment_keyboard(settings.admin_contact_url),
+        )
+
+
+@router.message(OnboardingStates.waiting_model_video)
+async def handle_model_video_note(
+    message: Message,
+    state: FSMContext,
+    settings: Settings,
+    access_repository: AccessRepository,
+) -> None:
+    if not message.from_user:
+        return
+    note = message.video_note
+    if note is None or not note.file_id:
+        await message.answer(MODEL_VIDEO_TEXT)
+        return
+    access_repository.set_video_note(message.from_user.id, note.file_id)
+    anchors = access_repository.application_anchors_for(message.from_user.id)
+    if not anchors:
+        chats = (
+            [settings.admin_notifications_chat_id]
+            if settings.admin_notifications_chat_id
+            else list(settings.allowed_user_ids)
+        )
+        anchors = [(chat_id, 0) for chat_id in chats]
+    delivered = False
+    for chat_id, message_id in anchors:
+        try:
+            await message.bot.send_video_note(
+                chat_id,
+                note.file_id,
+                reply_to_message_id=message_id or None,
+            )
+        except Exception:
+            logger.warning("Could not attach the video note to %s.", chat_id)
+            continue
+        delivered = True
+    if not delivered:
+        await message.answer(
+            "Не удалось отправить кружок на проверку. Отправьте его ещё раз."
+        )
+        return
+    await state.clear()
+    await message.answer(
+        MODEL_PAYMENT_TEXT,
+        reply_markup=payment_keyboard(settings.admin_contact_url),
+    )
 
 
 async def _finish_onboarding(
@@ -1358,7 +1451,7 @@ async def _finish_onboarding(
     state: FSMContext,
     settings: Settings,
     access_repository: AccessRepository,
-    crm: GoogleSheetsCRM,
+    crm: GoogleSheetsCRM | None,
     *,
     role: str,
     comment: str = "",
@@ -1393,7 +1486,8 @@ async def _finish_onboarding(
             )
         except Exception:
             logger.warning("Could not send authorization notification to %s.", chat_id)
-    _spawn(crm.sync_pending(access_repository))
+    if crm is not None:
+        _spawn(crm.sync_pending(access_repository))
     await message.answer("Авторизация завершена. Доступ к боту открыт.")
     await _send_welcome(
         message,

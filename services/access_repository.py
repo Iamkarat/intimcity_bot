@@ -36,6 +36,8 @@ class UserAccess:
     quota_total: int
     quota_used: int
     revenue: float
+    video_note_file_id: str = ""
+    application_anchors: str = ""
 
     @property
     def quota_remaining(self) -> int | None:
@@ -161,6 +163,18 @@ class AccessRepository:
         }
         if "assigned_to" not in key_columns:
             self._db.execute("ALTER TABLE access_keys ADD COLUMN assigned_to INTEGER")
+        user_columns = {
+            str(row["name"])
+            for row in self._db.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "video_note_file_id" not in user_columns:
+            self._db.execute(
+                "ALTER TABLE users ADD COLUMN video_note_file_id TEXT NOT NULL DEFAULT ''"
+            )
+        if "application_anchors" not in user_columns:
+            self._db.execute(
+                "ALTER TABLE users ADD COLUMN application_anchors TEXT NOT NULL DEFAULT ''"
+            )
 
     def queue_sheet_refresh(self) -> None:
         rows = self._db.execute(
@@ -212,6 +226,8 @@ class AccessRepository:
             quota_total=row["quota_total"],
             quota_used=row["quota_used"],
             revenue=float(row["revenue"]),
+            video_note_file_id=str(row["video_note_file_id"] or ""),
+            application_anchors=str(row["application_anchors"] or ""),
         )
 
     def set_membership_verified(self, telegram_id: int, verified: bool = True) -> None:
@@ -234,6 +250,48 @@ class AccessRepository:
         )
         self._queue_sync(telegram_id)
         return True
+
+    def set_role(self, telegram_id: int, role: str) -> None:
+        self._db.execute(
+            "UPDATE users SET role=?, updated_at=? WHERE telegram_id=?",
+            (role, _iso(), telegram_id),
+        )
+        self._queue_sync(telegram_id)
+
+    def set_video_note(self, telegram_id: int, file_id: str) -> None:
+        self._db.execute(
+            "UPDATE users SET video_note_file_id=?, updated_at=? WHERE telegram_id=?",
+            (file_id, _iso(), telegram_id),
+        )
+
+    def set_application_anchors(
+        self,
+        telegram_id: int,
+        anchors: list[tuple[int, int]],
+    ) -> None:
+        self._db.execute(
+            "UPDATE users SET application_anchors=?, updated_at=? WHERE telegram_id=?",
+            (json.dumps(anchors), _iso(), telegram_id),
+        )
+
+    def application_anchors_for(self, telegram_id: int) -> list[tuple[int, int]]:
+        access = self.get_user(telegram_id)
+        if access is None or not access.application_anchors:
+            return []
+        try:
+            raw = json.loads(access.application_anchors)
+        except (TypeError, ValueError):
+            return []
+        anchors: list[tuple[int, int]] = []
+        for item in raw:
+            if (
+                isinstance(item, list)
+                and len(item) == 2
+                and isinstance(item[0], int)
+                and isinstance(item[1], int)
+            ):
+                anchors.append((item[0], item[1]))
+        return anchors
 
     def set_profile(
         self,

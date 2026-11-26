@@ -651,6 +651,14 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(repository.get_user(777001).phone, "+79991234567")
             self.assertIsNone(await self.state.get_state())
+            self.assertEqual(
+                contact_message.answer.await_args.args[0],
+                "Номер сохранён. Выберите, кто вы:",
+            )
+            self.assertEqual(
+                contact_message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,
+                "Модель",
+            )
             contact_message.bot.send_message.assert_awaited_once()
             application_text = contact_message.bot.send_message.call_args.args[1]
             self.assertIn("Новая заявка PRESIDENT SCORE", application_text)
@@ -733,6 +741,130 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 await self.state.get_state(),
                 bot_module.OnboardingStates.waiting_contact.state,
+            )
+            repository.close()
+
+    async def test_model_video_note_replies_to_the_application(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(777003, "model")
+            repository.set_contact(777003, "+79990001122")
+            repository.set_role(777003, "model")
+            repository.set_application_anchors(777003, [(-5547564452, 91)])
+            await self.state.set_state(bot_module.OnboardingStates.waiting_model_video)
+
+            text_message = MagicMock()
+            text_message.from_user = SimpleNamespace(id=777003)
+            text_message.video_note = None
+            text_message.text = "это не кружок"
+            text_message.answer = AsyncMock()
+            await bot_module.handle_model_video_note(
+                text_message, self.state, settings, repository
+            )
+            self.assertEqual(
+                await self.state.get_state(),
+                bot_module.OnboardingStates.waiting_model_video.state,
+            )
+            self.assertIn("видеокружок", text_message.answer.await_args.args[0])
+
+            note = MagicMock()
+            note.file_id = "video-note-1"
+            circle = MagicMock()
+            circle.from_user = SimpleNamespace(id=777003)
+            circle.video_note = note
+            circle.answer = AsyncMock()
+            circle.bot = MagicMock()
+            circle.bot.send_video_note = AsyncMock()
+            await bot_module.handle_model_video_note(
+                circle, self.state, settings, repository
+            )
+            circle.bot.send_video_note.assert_awaited_once_with(
+                -5547564452,
+                "video-note-1",
+                reply_to_message_id=91,
+            )
+            self.assertEqual(repository.get_user(777003).video_note_file_id, "video-note-1")
+            self.assertEqual(circle.answer.await_args.args[0], bot_module.MODEL_PAYMENT_TEXT)
+            self.assertEqual(
+                circle.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,
+                "Оплатить $50",
+            )
+            self.assertIsNone(await self.state.get_state())
+            repository.close()
+
+    async def test_agency_pays_before_the_site_and_model_opens_the_menu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(777004, "agency")
+            repository.set_contact(777004, "+79990001123")
+            callback = MagicMock()
+            callback.from_user = SimpleNamespace(id=777004)
+            callback.answer = AsyncMock()
+            callback.message = MagicMock()
+            callback.message.answer = AsyncMock()
+            await bot_module.cb_role_agency(
+                callback, self.state, settings, repository
+            )
+            self.assertEqual(repository.get_user(777004).role, "agency")
+            self.assertEqual(
+                callback.message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0].text,
+                "Оплатить $50",
+            )
+            self.assertIsNone(await self.state.get_state())
+
+            repository.add_key(
+                "AGENCY-KEY",
+                created_by=111111,
+                assigned_to=777004,
+                amount=50,
+                duration_days=30,
+                quota=300,
+            )
+            key_message = MagicMock()
+            key_message.from_user = SimpleNamespace(id=777004, username="agency")
+            key_message.text = "AGENCY-KEY"
+            key_message.answer = AsyncMock()
+            key_message.bot = MagicMock()
+            key_message.bot.send_message = AsyncMock()
+            await bot_module.handle_access_key(
+                key_message, self.state, repository, settings, crm=None
+            )
+            self.assertIn("ссылку на сайт", key_message.answer.await_args.args[0])
+            self.assertEqual(
+                await self.state.get_state(),
+                bot_module.OnboardingStates.waiting_agency_website.state,
+            )
+
+            repository.touch_user(777005, "model")
+            repository.set_contact(777005, "+79990001124")
+            repository.set_role(777005, "model")
+            repository.add_key(
+                "MODEL-OPEN",
+                created_by=111111,
+                assigned_to=777005,
+                amount=50,
+                duration_days=30,
+                quota=300,
+            )
+            model_message = MagicMock()
+            model_message.from_user = SimpleNamespace(id=777005, username="model")
+            model_message.text = "MODEL-OPEN"
+            model_message.answer = AsyncMock()
+            model_message.answer_photo = AsyncMock()
+            model_message.bot = MagicMock()
+            model_message.bot.send_message = AsyncMock()
+            await bot_module.handle_access_key(
+                model_message, self.state, repository, settings, crm=None
+            )
+            self.assertIn(
+                "Авторизация завершена",
+                model_message.answer.await_args_list[0].args[0],
+            )
+            self.assertIn(
+                bot_module.WELCOME_TEXT,
+                model_message.answer.await_args_list[1].args[0],
             )
             repository.close()
 
