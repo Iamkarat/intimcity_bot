@@ -661,6 +661,7 @@ async def _resolve_record_background(
             record_id=record_id,
             record_ambiguous=record_ambiguous,
             searchn_url=searchn_url,
+            history_available=ctx.report.history_available,
         )
         if ctx.waiting_id is not None and access_repository is not None:
             access_repository.update_waiting_report(ctx.waiting_id, dump_report(ctx.report))
@@ -781,16 +782,6 @@ async def _execute_check(
         return
 
     chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
-    if not report.history_available:
-        for index, chunk in enumerate(chunks):
-            sender = status_msg.edit_text if index == 0 else message.answer
-            await sender(
-                chunk,
-                reply_markup=result_keyboard(check_type.value, can_mark=False),
-                parse_mode=parse_mode,
-                link_preview_options=NO_LINK_PREVIEW,
-            )
-        return
     ctx = ActiveCheckContext(
         user_id=message.from_user.id if message.from_user else 0,
         chat_id=status_msg.chat.id,
@@ -1505,6 +1496,7 @@ async def cb_select_status(
             record_id=record_id,
             record_ambiguous=record_ambiguous,
             searchn_url=searchn_url,
+            history_available=ctx.report.history_available,
         )
 
     if not ctx.report.record_id:

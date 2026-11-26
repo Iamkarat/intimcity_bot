@@ -489,13 +489,16 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.send_message = AsyncMock()
 
-    async def test_timeout_does_not_create_clean_report_or_markable_record(self) -> None:
+    async def test_timeout_keeps_action_buttons_and_unavailable_history(self) -> None:
         message = MagicMock()
         status_msg = MagicMock()
         status_msg.edit_text = AsyncMock()
         message.answer = AsyncMock(return_value=status_msg)
+        message.from_user.id = 111111
+        status_msg.chat.id = 100
+        status_msg.message_id = 123
         self.intimcity.check_fast = AsyncMock(side_effect=IntimCityTimeoutError("Таймаут"))
-        self.intimcity.resolve_record_id = AsyncMock()
+        self.intimcity.resolve_record_id = AsyncMock(return_value=("9876", False, None))
         lookup = SimpleNamespace(check=AsyncMock(return_value="📱 <b>Телефон:</b> +79991234567"))
         analyzer = SimpleNamespace(analyze=AsyncMock(return_value="<b>Данные номера</b>"))
 
@@ -514,8 +517,22 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             for row in status_msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
             for button in row
         ]
-        self.assertFalse(any(value.startswith(("st:", "wait:")) for value in callbacks))
-        self.intimcity.resolve_record_id.assert_not_awaited()
+        for action in ("st:nebil:", "st:prohod:", "st:gemor:", "wait:"):
+            self.assertTrue(any(value.startswith(action) for value in callbacks))
+        token = next(value.rsplit(":", 1)[-1] for value in callbacks if value.startswith("st:nebil:"))
+        ctx = self.active_checks.get(token)
+        self.assertIsNotNone(ctx)
+        await ctx.resolve_task
+        self.assertEqual(ctx.report.record_id, "9876")
+        self.assertFalse(ctx.report.history_available)
+
+        callback = MagicMock()
+        callback.data = "st:nebil:" + token
+        callback.from_user.id = 111111
+        callback.answer = AsyncMock()
+        callback.message.answer = AsyncMock()
+        await bot_module.cb_select_status(callback, self.state, self.intimcity, self.active_checks)
+        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
     async def test_access_middleware_allows_admin_and_onboarding_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
