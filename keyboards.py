@@ -49,6 +49,27 @@ def authorize_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+WAITING_MENU_PREFIX = "📋 Мой лист ожидания"
+SUPPORT_MENU_BUTTON = "🛠 Техподдержка"
+SUBSCRIPTION_MENU_BUTTON = "💳 Статус подписки"
+
+
+def bottom_menu_keyboard(waiting_count: int) -> ReplyKeyboardMarkup:
+    """Persistent bottom menu. The first row is the waiting list and its count."""
+    count = max(0, int(waiting_count))
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=f"{WAITING_MENU_PREFIX} ({count})")],
+            [
+                KeyboardButton(text=SUPPORT_MENU_BUTTON),
+                KeyboardButton(text=SUBSCRIPTION_MENU_BUTTON),
+            ],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
 def contact_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
@@ -121,15 +142,15 @@ def result_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="⚪ Не были",
-                    callback_data=f"st:nebil:{token}",
-                ),
-                InlineKeyboardButton(
-                    text="🟢 Проходящие",
+                    text="🟢 Был",
                     callback_data=f"st:prohod:{token}",
                 ),
                 InlineKeyboardButton(
-                    text="🔴 Геморы",
+                    text="⚪ не был",
+                    callback_data=f"st:nebil:{token}",
+                ),
+                InlineKeyboardButton(
+                    text="🔴 гемор",
                     callback_data=f"st:gemor:{token}",
                 ),
             ]

@@ -380,6 +380,21 @@ def _checks_without_visits(total: int) -> str:
     return f"Номер проверяли {total} {word}. Подтверждённых визитов нет."
 
 
+HISTORY_UNAVAILABLE_REPORT = (
+    "⚠️ Ведутся временные технические работы. Доступна не вся информация.\n"
+    "\n"
+    "?\n"
+    "?\n"
+    "?\n"
+    "\n"
+    "? проверок всего\n"
+    "? проходок ✅\n"
+    "? не был ⚪\n"
+    "\n"
+    "Геморы неизвестны"
+)
+
+
 def format_check_report(
     report: CheckReport,
     applied_status_note: str | None = None,
@@ -388,12 +403,7 @@ def format_check_report(
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
     if not report.history_available:
-        return (
-            "⚠️ История проверок сейчас недоступна.\n"
-            "Нельзя определить, проверялся ли номер раньше и есть ли жалобы. "
-            "Повторите проверку. Ниже только данные второго источника, "
-            "это не значит, что гость новый или что жалоб нет."
-        )
+        return HISTORY_UNAVAILABLE_REPORT
     stats = report.stats
     has_city_data = bool(
         stats.total

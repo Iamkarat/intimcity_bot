@@ -380,11 +380,7 @@ def _names_compatible(left: str, right: str) -> bool:
 
 def _factual_recommendation(report: CheckReport, evidence: dict[str, Any]) -> str:
     if not report.history_available:
-        body = (
-            "история проверок сейчас недоступна. "
-            "Нельзя считать гостя новым и нельзя говорить, что жалоб нет. "
-            "Повторите проверку."
-        )
+        body = "история проверок недоступна, итоговый балл не выставлен."
     elif report.reviews:
         quotes = list(
             dict.fromkeys(
@@ -556,6 +552,9 @@ def build_rating(
     else:
         request_points = 0
         score_count_text = "нет данных"
+    if not report.history_available:
+        score_count_text = "?"
+        request_points = 0
     criteria.append(Criterion("Количество запросов", request_points, score_count_text))
 
     raw_score = sum(item.points for item in criteria)
@@ -657,7 +656,7 @@ def build_rating(
             "Соблюдаем регламент работы</a>",
             "",
             (
-                "<b>Рейтинг не рассчитан: история проверок недоступна.</b>"
+                "<b>Рейтинг не рассчитан.</b>"
                 if not report.history_available
                 else f"<b>Рейтинг {score}%</b> {_rating_color(score)}"
             ),

@@ -251,6 +251,17 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Страна:</b> Россия", result)
         self.assertIn("Обухов Владимир Александрович, Владимир Обухов", result)
 
+    def test_unavailable_history_does_not_invent_a_score(self) -> None:
+        report = self._report()
+        report = report.__class__(**{**report.__dict__, "history_available": False})
+        result = build_rating(report, _evidence(report_requests=0))
+        self.assertIn("Пробивался PRESIDENT SCORE :</b> ?", result)
+        self.assertIn("Рейтинг не рассчитан.", result)
+        self.assertNotIn("Рейтинг ", result.replace("Рейтинг не рассчитан.", ""))
+        self.assertNotIn("Первоход", result)
+        self.assertNotIn("Геморы не найдены", result)
+        self.assertIn("итоговый балл не выставлен", result)
+
     async def test_custom_emoji_ids_are_loaded_and_used(self) -> None:
         sticker = SimpleNamespace(
             emoji="📄",

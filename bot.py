@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import json
 import logging
 import re
@@ -28,7 +29,11 @@ from aiogram.types import (
 
 from config import Settings, load_settings
 from keyboards import (
+    SUBSCRIPTION_MENU_BUTTON,
+    SUPPORT_MENU_BUTTON,
+    WAITING_MENU_PREFIX,
     authorize_keyboard,
+    bottom_menu_keyboard,
     comment_prompt_keyboard,
     confirm_status_keyboard,
     contact_keyboard,
@@ -39,7 +44,7 @@ from keyboards import (
     result_keyboard,
     role_keyboard,
 )
-from services.access_repository import AccessRepository, WaitingItem
+from services.access_repository import AccessRepository, UserAccess, WaitingItem
 from services.intimcity import (
     MAX_COMMENT_LENGTH,
     CheckType,
@@ -187,6 +192,97 @@ PREMIUM_AMOUNTS = {
     "c": "от 70 до 100 тыс.",
 }
 
+RECOVERY_MESSAGE = (
+    "Доступны все источники для анализа ✅\n"
+    "\n"
+    "Возвращайся снова в работу 🫡"
+)
+
+
+class SourceRecoveryWatch:
+    """One bot-wide probe after a check-site outage. One notice per chat."""
+
+    def __init__(
+        self,
+        search_ready: Callable[[], Awaitable[bool]],
+        secondary_ready: Callable[[], Awaitable[bool]],
+        send: Callable[[int, str], Awaitable[None]],
+        *,
+        interval_sec: float = 120,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
+        self._search_ready = search_ready
+        self._secondary_ready = secondary_ready
+        self._send = send
+        self._interval = interval_sec
+        self._sleep = sleep or asyncio.sleep
+        self._pending: set[int] = set()
+        self._task: asyncio.Task[None] | None = None
+        self._lock = asyncio.Lock()
+
+    def pending_chats(self) -> set[int]:
+        return set(self._pending)
+
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def note_outage(self, chat_id: int) -> None:
+        async with self._lock:
+            self._pending.add(chat_id)
+            if self._task is None or self._task.done():
+                self._task = asyncio.create_task(self._loop())
+
+    def stop(self) -> None:
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def note_restored(self) -> None:
+        await self._finish()
+
+    async def _loop(self) -> None:
+        try:
+            while True:
+                await self._sleep(self._interval)
+                async with self._lock:
+                    if not self._pending:
+                        return
+                if await self._both_ready():
+                    await self._finish()
+                    return
+        except asyncio.CancelledError:
+            return
+
+    async def _both_ready(self) -> bool:
+        try:
+            search_ok = await self._search_ready()
+        except Exception:
+            logger.warning("Search recovery probe failed.")
+            return False
+        if not search_ok:
+            return False
+        try:
+            return bool(await self._secondary_ready())
+        except Exception:
+            logger.warning("Second source recovery probe failed.")
+            return False
+
+    async def _finish(self) -> None:
+        async with self._lock:
+            if not self._pending:
+                return
+            chats = list(self._pending)
+            self._pending.clear()
+            task = self._task
+            self._task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+        for chat_id in chats:
+            try:
+                await self._send(chat_id, RECOVERY_MESSAGE)
+            except Exception:
+                logger.warning("Recovery notice failed for chat %s.", chat_id)
+
 WAITING_SAVED_ALERT = (
     "Контакт в листе ожидания. Отметьте статус в течение 3 часов, "
     "иначе новые проверки остановятся."
@@ -295,10 +391,88 @@ def _archive_waiting(
     return item_id
 
 
+def _open_waiting_count(access_repository: AccessRepository, user_id: int) -> int:
+    if not user_id:
+        return 0
+    return len(access_repository.open_waiting_items(user_id))
+
+
+def format_money(amount: float) -> str:
+    negative = amount < 0
+    rounded = round(abs(amount) + 1e-9, 2)
+    if abs(rounded - round(rounded)) < 0.001:
+        body = f"{int(round(rounded)):,}".replace(",", " ")
+    else:
+        whole, frac = f"{rounded:.2f}".split(".")
+        body = f"{int(whole):,}".replace(",", " ") + "," + frac
+    return f"-{body} $" if negative else f"{body} $"
+
+
+def format_subscription_status(
+    access: UserAccess | None,
+    *,
+    unlimited: bool = False,
+) -> str:
+    if access is None:
+        balance = 0.0
+        remaining = "без лимита" if unlimited else "0"
+    else:
+        balance = access.revenue
+        remaining = (
+            "без лимита"
+            if access.quota_remaining is None
+            else str(access.quota_remaining)
+        )
+    return (
+        "💳 Статус подписки\n"
+        "\n"
+        f"Баланс: {format_money(balance)}\n"
+        f"Осталось запросов: {remaining}"
+    )
+
+
+async def _publish_bottom_menu(target: Message, waiting_count: int) -> None:
+    """Install the bottom menu, then remove the carrier message."""
+    menu = bottom_menu_keyboard(waiting_count)
+    sent = None
+    for carrier in ("\u2060", "·"):
+        try:
+            sent = await target.answer(carrier, reply_markup=menu)
+            break
+        except TelegramBadRequest:
+            sent = None
+    if sent is None:
+        return
+    delete = getattr(sent, "delete", None)
+    if not callable(delete):
+        return
+    outcome = delete()
+    if not inspect.isawaitable(outcome):
+        return
+    try:
+        await outcome
+    except Exception:
+        logger.warning("Menu refresh message stayed in the chat.")
+
+
+async def _sync_bottom_menu(
+    target: Message,
+    access_repository: AccessRepository,
+    user_id: int,
+) -> None:
+    """Refresh the waiting-list counter without leaving an extra chat bubble."""
+    await _publish_bottom_menu(
+        target,
+        _open_waiting_count(access_repository, user_id),
+    )
+
+
 async def _send_waiting_pack(
     bot: Bot,
     items: list[WaitingItem],
     active_checks: ActiveCheckStore,
+    *,
+    include_block: bool = True,
 ) -> None:
     if not items:
         return
@@ -328,7 +502,8 @@ async def _send_waiting_pack(
             )
         if last is not None:
             ctx.result_message_id = last.message_id
-    await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
+    if include_block:
+        await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
 
 
 async def _stop_for_waiting_list(
@@ -594,13 +769,19 @@ async def _send_branded_message(
     )
 
 
-async def _send_welcome(target: Message, settings: Settings) -> None:
+async def _send_welcome(
+    target: Message,
+    settings: Settings,
+    *,
+    waiting_count: int = 0,
+) -> None:
     await _send_branded_message(
         target,
         settings,
         WELCOME_TEXT,
         main_menu_keyboard(),
     )
+    await _publish_bottom_menu(target, waiting_count)
 
 
 async def _send_intro(target: Message, settings: Settings) -> None:
@@ -676,6 +857,7 @@ async def _execute_check(
     secondary_lookup: VoidLookup | None = None,
     gpt_analyzer: GPTAnalyzer | None = None,
     access_repository: AccessRepository | None = None,
+    recovery: SourceRecoveryWatch | None = None,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
@@ -731,8 +913,11 @@ async def _execute_check(
         }
     )
 
-    if report is None and usable_void:
-        # Источник пустой или недоступен — всё равно отдаём карточку второго источника.
+    city_failed = report is None and city_error is not None
+    if city_failed and recovery is not None:
+        await recovery.note_outage(message.chat.id)
+
+    if report is None and city_failed:
         report = CheckReport(
             check_type=check_type.value,
             query=query,
@@ -742,6 +927,12 @@ async def _execute_check(
         )
         before_ids = set()
         formatted = format_check_report(report)
+        if not usable_void:
+            await status_msg.edit_text(
+                formatted,
+                reply_markup=result_keyboard(check_type.value, can_mark=False),
+            )
+            return
     elif report is None:
         formatted = format_error_response(
             city_error
@@ -758,13 +949,25 @@ async def _execute_check(
             lookup_text,
         )
     if lookup_text is not None and report is not None:
-        formatted = format_combined_report(formatted, analysis_text)
+        second_source = analysis_text
+        if city_failed and not second_source and usable_void:
+            second_source = lookup_text
+        formatted = format_combined_report(formatted, second_source)
         parse_mode = "HTML"
     elif report is not None and city_error is None:
         parse_mode = None
         formatted = format_check_report(report)
     else:
         parse_mode = "HTML" if lookup_text is not None and analysis_text else None
+
+    if (
+        recovery is not None
+        and report is not None
+        and report.history_available
+        and city_error is None
+        and usable_void
+    ):
+        await recovery.note_restored()
 
     if report is None and lookup_text is None:
         await status_msg.edit_text(
@@ -792,8 +995,10 @@ async def _execute_check(
         displayed_parse_mode=parse_mode,
     )
     token = active_checks.put(ctx)
+    archived = False
     if access_repository is not None and ctx.user_id:
         _archive_waiting(access_repository, ctx)
+        archived = True
     markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
@@ -820,6 +1025,9 @@ async def _execute_check(
             )
         ctx.result_message_id = last_msg.message_id
 
+    if archived and access_repository is not None:
+        await _sync_bottom_menu(message, access_repository, ctx.user_id)
+
     # Resolve record_id in background after user already received the result
     ctx.resolve_task = asyncio.create_task(
         _resolve_record_background(
@@ -841,7 +1049,11 @@ async def cmd_start(
     if user_id in settings.allowed_user_ids or (
         access and access.is_active and access.role
     ):
-        await _send_welcome(message, settings)
+        await _send_welcome(
+            message,
+            settings,
+            waiting_count=_open_waiting_count(access_repository, user_id),
+        )
     elif access and access.is_active:
         await message.answer(
             "Доступ активирован. Выберите, кто вы:",
@@ -1075,7 +1287,14 @@ async def _finish_onboarding(
             logger.warning("Could not send authorization notification to %s.", chat_id)
     _spawn(crm.sync_pending(access_repository))
     await message.answer("Авторизация завершена. Доступ к боту открыт.")
-    await _send_welcome(message, settings)
+    await _send_welcome(
+        message,
+        settings,
+        waiting_count=_open_waiting_count(
+            access_repository,
+            message.from_user.id,
+        ),
+    )
 
 
 @router.message(OnboardingStates.waiting_model_comment)
@@ -1268,11 +1487,74 @@ async def cb_main_menu(
     callback: CallbackQuery,
     state: FSMContext,
     settings: Settings,
+    access_repository: AccessRepository,
 ) -> None:
     await state.clear()
     await callback.answer()
     if callback.message:
-        await _send_welcome(callback.message, settings)
+        await _send_welcome(
+            callback.message,
+            settings,
+            waiting_count=_open_waiting_count(
+                access_repository,
+                callback.from_user.id,
+            ),
+        )
+
+
+def _is_bottom_menu(message: Message) -> bool:
+    text = (message.text or "").strip()
+    return (
+        text.startswith(WAITING_MENU_PREFIX)
+        or text == SUPPORT_MENU_BUTTON
+        or text == SUBSCRIPTION_MENU_BUTTON
+    )
+
+
+@router.message(_is_bottom_menu)
+async def handle_bottom_menu(
+    message: Message,
+    access_repository: AccessRepository,
+    active_checks: ActiveCheckStore,
+    settings: Settings,
+) -> None:
+    """Bottom-menu buttons answer in place and leave the current input state."""
+    text = (message.text or "").strip()
+    user_id = message.from_user.id if message.from_user else 0
+    menu = bottom_menu_keyboard(_open_waiting_count(access_repository, user_id))
+    if text.startswith(WAITING_MENU_PREFIX):
+        items = access_repository.open_waiting_items(user_id) if user_id else []
+        if not items:
+            await message.answer(
+                "В листе ожидания пока нет контактов",
+                reply_markup=menu,
+            )
+            return
+        await _send_waiting_pack(
+            message.bot,
+            items,
+            active_checks,
+            include_block=False,
+        )
+        await _sync_bottom_menu(message, access_repository, user_id)
+        return
+    if text == SUPPORT_MENU_BUTTON:
+        await message.answer(
+            "Написать в техподдержку\n"
+            '<a href="https://t.me/Video_lifeee">@Video_lifeee</a>',
+            parse_mode="HTML",
+            reply_markup=menu,
+            link_preview_options=NO_LINK_PREVIEW,
+        )
+        return
+    access = access_repository.get_user(user_id) if user_id else None
+    await message.answer(
+        format_subscription_status(
+            access,
+            unlimited=access is None and user_id in settings.allowed_user_ids,
+        ),
+        reply_markup=menu,
+    )
 
 
 @router.callback_query(F.data == "check:phone")
@@ -1292,7 +1574,12 @@ async def cb_check_phone(
     await state.set_state(CheckStates.waiting_phone)
     await callback.answer()
     if callback.message:
-        await callback.message.answer("Введите номер телефона для проверки:")
+        await callback.message.answer(
+            "Введите номер телефона для проверки:",
+            reply_markup=bottom_menu_keyboard(
+                _open_waiting_count(access_repository, callback.from_user.id)
+            ),
+        )
 
 
 @router.callback_query(F.data == "check:telegram")
@@ -1319,6 +1606,7 @@ async def handle_phone_input(
     bot: Bot,
     secondary_lookup: VoidLookup | None = None,
     gpt_analyzer: GPTAnalyzer | None = None,
+    recovery: SourceRecoveryWatch | None = None,
 ) -> None:
     phone = validate_phone(message.text or "")
     if phone is None:
@@ -1353,6 +1641,7 @@ async def handle_phone_input(
         secondary_lookup,
         gpt_analyzer,
         access_repository,
+        recovery,
     )
 
 
@@ -1366,6 +1655,7 @@ async def handle_telegram_id_input(
     access_repository: AccessRepository,
     crm: GoogleSheetsCRM,
     bot: Bot,
+    recovery: SourceRecoveryWatch | None = None,
 ) -> None:
     telegram_id = validate_telegram_id(message.text or "")
     if telegram_id is None:
@@ -1399,6 +1689,7 @@ async def handle_telegram_id_input(
         CheckType.TELEGRAM,
         telegram_id,
         access_repository=access_repository,
+        recovery=recovery,
     )
 
 
@@ -1430,6 +1721,11 @@ async def cb_waiting_list(
             "✅ Контакт добавлен в лист ожидания.\n\n"
             "Отметьте статус в течение 3 часов, иначе новые проверки остановятся.",
             reply_markup=main_menu_keyboard(),
+        )
+        await _sync_bottom_menu(
+            callback.message,
+            access_repository,
+            callback.from_user.id,
         )
 
 
@@ -1727,6 +2023,12 @@ async def cb_confirm_save_status(
             )
         if callback.message:
             await callback.message.edit_text(notice)
+            if access_repository is not None:
+                await _sync_bottom_menu(
+                    callback.message,
+                    access_repository,
+                    callback.from_user.id,
+                )
         return
     except (
         ManualVerificationRequiredError,
@@ -1758,6 +2060,12 @@ async def cb_confirm_save_status(
         access_repository.resolve_waiting_item(ctx.waiting_id)
     active_checks.remove(token)
     await _clear_status_state(state)
+    if callback.message is not None and access_repository is not None:
+        await _sync_bottom_menu(
+            callback.message,
+            access_repository,
+            callback.from_user.id,
+        )
 
     final_report = updated_report or ctx.report
     updated_text = format_check_report(
@@ -1932,6 +2240,16 @@ async def run_bot(settings: Settings) -> None:
     dp["crm"] = crm
     dp["premium_asks"] = PremiumAskStore()
 
+    async def _send_recovery(chat_id: int, text: str) -> None:
+        await bot.send_message(chat_id, text)
+
+    recovery = SourceRecoveryWatch(
+        intimcity.probe_search,
+        secondary_lookup.available,
+        _send_recovery,
+    )
+    dp["recovery"] = recovery
+
     warmup_task: asyncio.Task[None] | None = None
     crm_sync_task: asyncio.Task[None] | None = None
     waiting_task: asyncio.Task[None] | None = None
@@ -1973,6 +2291,7 @@ async def run_bot(settings: Settings) -> None:
             crm_sync_task.cancel()
         if waiting_task is not None and not waiting_task.done():
             waiting_task.cancel()
+        recovery.stop()
         await intimcity.close()
         access_repository.close()
 

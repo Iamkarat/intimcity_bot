@@ -100,6 +100,20 @@ class ManualVerificationRequiredError(IntimCityError):
     """Site requested CAPTCHA, 2FA, or another manual confirmation."""
 
 
+MAINTENANCE_PHRASES = (
+    "технические работы",
+    "технических работ",
+    "техническое обслуживание",
+    "временно недоступ",
+)
+
+
+def is_maintenance_page(text: str) -> bool:
+    """True when the site itself says the service is under maintenance."""
+    lowered = text.casefold()
+    return any(phrase in lowered for phrase in MAINTENANCE_PHRASES)
+
+
 class RecordNotInUnmarkedError(IntimCityError):
     """Stored check is no longer on the unmarked list, so it cannot be marked."""
 
@@ -971,6 +985,43 @@ class IntimCityService:
         finally:
             self._lock.release()
 
+    async def probe_search(self) -> bool:
+        """Confirm the search form itself answers. An open homepage is not enough."""
+        field = CONFIRMED_CHECK_SELECTORS[CheckType.PHONE]
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=20)
+        except asyncio.TimeoutError:
+            return False
+        try:
+            page = await self._ensure_browser_locked()
+            self._stage = "проверка поиска"
+            await self._open_target_page_locked(page)
+            if await self._page_is_maintenance(page):
+                return False
+            if await self._is_login_required(page):
+                await self._perform_login_locked(page)
+            if await self._page_is_maintenance(page) or not self._on_check_page(page):
+                return False
+            await page.locator(field.input_selector).first.wait_for(
+                state="visible",
+                timeout=8000,
+            )
+            return await self._is_probiv_page_ready_locked(page, field)
+        except Exception:
+            logger.warning("Search probe did not reach the check form.")
+            return False
+        finally:
+            self._lock.release()
+
+    async def _page_is_maintenance(self, page: Page) -> bool:
+        try:
+            text = await page.evaluate(
+                "() => ((document.body && document.body.innerText) || '').slice(0, 4000)"
+            )
+        except PlaywrightError:
+            return False
+        return is_maintenance_page(str(text or ""))
+
     async def resolve_record_id(
         self,
         check_type: CheckType,
@@ -1052,8 +1103,12 @@ class IntimCityService:
             if await self._is_login_required(page):
                 self._stage = "вход в личный кабинет"
                 await self._perform_login_locked(page)
+            if await self._page_is_maintenance(page):
+                raise IntimCityError("Сайт вернул страницу технических работ.")
         else:
             await self._dismiss_modals(page)
+            if await self._page_is_maintenance(page):
+                raise IntimCityError("Сайт вернул страницу технических работ.")
 
         if not self._on_check_page(page):
             logger.warning(
@@ -1139,6 +1194,8 @@ class IntimCityService:
                 raise IntimCityAuthError(
                     "Сессия истекла во время выполнения запроса."
                 )
+            if await self._page_is_maintenance(result_page):
+                raise IntimCityError("Сайт вернул страницу технических работ.")
 
             self._stage = "ожидание данных результата"
             payload = await self._wait_and_extract_searchn_payload(result_page)

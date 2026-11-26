@@ -13,6 +13,7 @@ import aiohttp
 
 SOURCE_NAME = "VOID API"
 API_URL = "https://api.void.ltd/v2/search/phone"
+BALANCE_URL = "https://api.void.ltd/v2/balance"
 logger = logging.getLogger(__name__)
 
 Response = tuple[int, Any]
@@ -362,3 +363,18 @@ class VoidLookup:
 
         logger.info("VOID API phone lookup completed (status=%s).", status)
         return _format_data(payload.get("data"), requested_phone=api_phone)
+
+    async def available(self) -> bool:
+        """True when the second source answers, without running a phone search."""
+        if not self._token:
+            return False
+        timeout = aiohttp.ClientTimeout(total=15)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    BALANCE_URL,
+                    json={"token": self._token},
+                ) as response:
+                    return response.status == 200
+        except (asyncio.TimeoutError, aiohttp.ClientError):
+            return False

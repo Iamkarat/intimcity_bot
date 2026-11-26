@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,7 @@ from services.intimcity import (
     IntimCityService,
     IntimCityTimeoutError,
     RecordStatus,
+    is_maintenance_page,
     normalize_contact_for_match,
     sanitize_site_comment,
     select_unambiguous_record,
@@ -202,7 +204,18 @@ class TestParserAndFormatting(unittest.TestCase):
         )
         self.assertNotIn("Первоход", unavailable)
         self.assertNotIn("Геморы не найдены", unavailable)
-        self.assertIn("История проверок сейчас недоступна", unavailable)
+        self.assertNotIn("Рейтинг", unavailable)
+        self.assertTrue(
+            unavailable.startswith(
+                "⚠️ Ведутся временные технические работы. "
+                "Доступна не вся информация."
+            )
+        )
+        self.assertEqual(unavailable.splitlines()[2:5], ["?", "?", "?"])
+        self.assertIn("? проверок всего", unavailable)
+        self.assertIn("? проходок ✅", unavailable)
+        self.assertIn("? не был ⚪", unavailable)
+        self.assertIn("Геморы неизвестны", unavailable)
         self.assertNotIn("0 проверок всего", text)
 
 
@@ -467,12 +480,33 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(
             res_texts,
             [
-                ["⚪ Не были", "🟢 Проходящие", "🔴 Геморы"],
+                ["🟢 Был", "⚪ не был", "🔴 гемор"],
                 ["📋 Лист ожидания"],
             ],
         )
+        self.assertEqual(
+            [btn.callback_data for btn in res_kb.inline_keyboard[0]],
+            ["st:prohod:abc123", "st:nebil:abc123", "st:gemor:abc123"],
+        )
+        self.assertEqual(
+            [btn.style for btn in res_kb.inline_keyboard[0]],
+            [None, None, None],
+        )
         self.assertEqual(res_kb.inline_keyboard[1][0].style, "primary")
         self.assertEqual(res_kb.inline_keyboard[1][0].callback_data, "wait:abc123")
+
+        from keyboards import bottom_menu_keyboard
+
+        menu = bottom_menu_keyboard(3)
+        self.assertTrue(menu.is_persistent)
+        self.assertTrue(menu.resize_keyboard)
+        self.assertEqual(
+            [[button.text for button in row] for row in menu.keyboard],
+            [
+                ["📋 Мой лист ожидания (3)"],
+                ["🛠 Техподдержка", "💳 Статус подписки"],
+            ],
+        )
 
 
 class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
@@ -558,8 +592,16 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
 
             await bot_module._send_welcome(msg, _make_settings(missing_img))
             msg.answer_photo.assert_not_awaited()
-            msg.answer.assert_awaited_once()
-            self.assertEqual(msg.answer.call_args.args[0], bot_module.WELCOME_TEXT)
+            self.assertEqual(msg.answer.await_args_list[0].args[0], bot_module.WELCOME_TEXT)
+            self.assertEqual(
+                msg.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0].text,
+                "🟢 Новый гость",
+            )
+            welcome_menu = msg.answer.await_args_list[1].kwargs["reply_markup"]
+            self.assertEqual(
+                welcome_menu.keyboard[0][0].text,
+                "📋 Мой лист ожидания (0)",
+            )
 
             # Now create non-empty welcome.jpg
             bot_module._WELCOME_PHOTO_CACHE.clear()
@@ -1012,11 +1054,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             callback.message.answer = AsyncMock()
 
             await bot_module.cb_waiting_list(callback, self.active_checks, repository)
-            sent = callback.message.answer.await_args.args[0]
-            self.assertIn("добавлен в лист ожидания", sent)
-            button = callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+            confirmation = callback.message.answer.await_args_list[0]
+            self.assertIn("добавлен в лист ожидания", confirmation.args[0])
+            button = confirmation.kwargs["reply_markup"].inline_keyboard[0][0]
             self.assertEqual(button.text, "🟢 Новый гость")
             self.assertEqual(button.callback_data, "check:phone")
+            refreshed = callback.message.answer.await_args_list[1].kwargs["reply_markup"]
+            self.assertEqual(refreshed.keyboard[0][0].text, "📋 Мой лист ожидания (1)")
 
             self.assertIsNotNone(ctx.waiting_id)
             self.assertEqual(
@@ -1194,6 +1238,321 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Сумма записана", amount.message.edit_text.await_args.args[0])
 
 
+
+
+class TestOutageRecovery(unittest.IsolatedAsyncioTestCase):
+    def test_maintenance_page_is_recognized(self) -> None:
+        self.assertTrue(is_maintenance_page("На сайте ведутся технические работы"))
+        self.assertTrue(is_maintenance_page("Сервис временно недоступен"))
+        self.assertFalse(is_maintenance_page("Форма проверки номера"))
+
+    async def test_probe_confirms_the_search_form(self) -> None:
+        service = IntimCityService.__new__(IntimCityService)
+        service._lock = asyncio.Lock()
+        service._stage = ""
+        page = MagicMock()
+        page.locator.return_value.first.wait_for = AsyncMock()
+        service._ensure_browser_locked = AsyncMock(return_value=page)
+        service._open_target_page_locked = AsyncMock()
+        service._page_is_maintenance = AsyncMock(return_value=False)
+        service._is_login_required = AsyncMock(return_value=False)
+        service._on_check_page = MagicMock(return_value=True)
+        service._is_probiv_page_ready_locked = AsyncMock(return_value=True)
+
+        self.assertTrue(await service.probe_search())
+        page.locator.assert_called_with("form#phone_form input#tel")
+
+        service._on_check_page = MagicMock(return_value=False)
+        self.assertFalse(await service.probe_search())
+
+        service._on_check_page = MagicMock(return_value=True)
+        service._page_is_maintenance = AsyncMock(return_value=True)
+        self.assertFalse(await service.probe_search())
+        service._is_probiv_page_ready_locked.assert_awaited_once()
+
+    async def test_recovery_notifies_each_chat_once_and_stops(self) -> None:
+        sent: list[tuple[int, str]] = []
+        probes = {"search": 0}
+
+        async def search_ready() -> bool:
+            probes["search"] += 1
+            return probes["search"] >= 2
+
+        async def secondary_ready() -> bool:
+            return True
+
+        async def send(chat_id: int, text: str) -> None:
+            sent.append((chat_id, text))
+
+        watch = bot_module.SourceRecoveryWatch(
+            search_ready,
+            secondary_ready,
+            send,
+            interval_sec=120,
+            sleep=AsyncMock(),
+        )
+        await watch.note_outage(10)
+        await watch.note_outage(10)
+        await watch.note_outage(11)
+        task = watch._task
+        assert task is not None
+        await task
+
+        self.assertEqual(sorted(chat_id for chat_id, _ in sent), [10, 11])
+        self.assertEqual({text for _, text in sent}, {bot_module.RECOVERY_MESSAGE})
+        self.assertFalse(watch.running())
+        self.assertEqual(watch.pending_chats(), set())
+        self.assertGreaterEqual(probes["search"], 2)
+
+        await watch.note_restored()
+        self.assertEqual(len(sent), 2)
+
+    async def test_live_check_ends_the_outage_without_a_second_notice(self) -> None:
+        sent: list[int] = []
+
+        async def sleep(_delay: float) -> None:
+            await asyncio.Future()
+
+        async def send(chat_id: int, _text: str) -> None:
+            sent.append(chat_id)
+
+        watch = bot_module.SourceRecoveryWatch(
+            AsyncMock(return_value=False),
+            AsyncMock(return_value=False),
+            send,
+            sleep=sleep,
+        )
+        await watch.note_outage(7)
+        await asyncio.sleep(0)
+        await watch.note_restored()
+        await watch.note_restored()
+        self.assertEqual(sent, [7])
+        self.assertFalse(watch.running())
+
+    async def test_outage_report_keeps_second_source_and_success_stays_clean(self) -> None:
+        sent: list[int] = []
+
+        async def sleep(_delay: float) -> None:
+            await asyncio.Future()
+
+        async def send(chat_id: int, _text: str) -> None:
+            sent.append(chat_id)
+
+        watch = bot_module.SourceRecoveryWatch(
+            AsyncMock(return_value=False),
+            AsyncMock(return_value=True),
+            send,
+            sleep=sleep,
+        )
+        message = MagicMock()
+        status = MagicMock()
+        status.edit_text = AsyncMock()
+        status.chat = SimpleNamespace(id=100)
+        status.message_id = 7
+        message.answer = AsyncMock(return_value=status)
+        message.chat = SimpleNamespace(id=55)
+        message.from_user = SimpleNamespace(id=111111)
+        state = FSMContext(
+            storage=MemoryStorage(),
+            key=StorageKey(bot_id=1, chat_id=55, user_id=111111),
+        )
+        intimcity = MagicMock(spec=IntimCityService)
+        intimcity.check_fast = AsyncMock(
+            side_effect=IntimCityTimeoutError("форма проверки")
+        )
+        secondary = MagicMock()
+        secondary.check = AsyncMock(return_value="<b>Иванов</b>")
+
+        await bot_module._execute_check(
+            message,
+            state,
+            intimcity,
+            bot_module.ActiveCheckStore(),
+            CheckType.PHONE,
+            "+79991234567",
+            secondary,
+            None,
+            None,
+            watch,
+        )
+        shown = status.edit_text.await_args.args[0]
+        self.assertIn("Ведутся временные технические работы", shown)
+        self.assertIn("Геморы неизвестны", shown)
+        self.assertIn("<b>Иванов</b>", shown)
+        self.assertNotIn("Первоход", shown)
+        self.assertNotIn("Геморы не найдены", shown)
+        self.assertEqual(watch.pending_chats(), {55})
+        buttons = status.edit_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        self.assertEqual(
+            [button.callback_data.split(":")[1] for button in buttons],
+            ["prohod", "nebil", "gemor"],
+        )
+
+        intimcity.check_fast = AsyncMock(
+            return_value=(
+                CheckReport(
+                    check_type="phone",
+                    query="+79991234567",
+                    stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+                    reviews=[],
+                ),
+                set(),
+            )
+        )
+        await bot_module._execute_check(
+            message,
+            state,
+            intimcity,
+            bot_module.ActiveCheckStore(),
+            CheckType.PHONE,
+            "+79991234567",
+            secondary,
+            None,
+            None,
+            watch,
+        )
+        restored = status.edit_text.await_args.args[0]
+        self.assertIn("Первоход", restored)
+        self.assertIn("Геморы не найдены", restored)
+        self.assertEqual(sent, [55])
+        self.assertFalse(watch.running())
+
+
+class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.storage = MemoryStorage()
+        self.state = FSMContext(
+            storage=self.storage,
+            key=StorageKey(bot_id=1, chat_id=100, user_id=111111),
+        )
+
+    def test_menu_is_handled_before_phone_input(self) -> None:
+        names = [handler.callback.__name__ for handler in bot_module.router.message.handlers]
+        self.assertLess(
+            names.index("handle_bottom_menu"),
+            names.index("handle_phone_input"),
+        )
+
+    def test_subscription_status_uses_the_paid_balance(self) -> None:
+        self.assertEqual(bot_module.format_money(1250), "1 250 $")
+        self.assertEqual(bot_module.format_money(50), "50 $")
+        text = bot_module.format_subscription_status(None, unlimited=False)
+        self.assertEqual(
+            text,
+            "💳 Статус подписки\n\nБаланс: 0 $\nОсталось запросов: 0",
+        )
+
+    async def test_menu_buttons_keep_the_phone_prompt_open(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = _make_settings(Path(tmpdir) / "welcome.jpg")
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(222, "model")
+            repository.set_membership_verified(222)
+            repository.set_contact(222, "+79990001122")
+            repository.add_key(
+                "PSC-TEST",
+                created_by=111111,
+                assigned_to=222,
+                amount=1250,
+                duration_days=30,
+                quota=300,
+            )
+            repository.activate_key(222, "PSC-TEST")
+            repository.consume_request(222)
+            report = CheckReport(
+                check_type="phone",
+                query="+79990001122",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+            )
+            repository.add_waiting_item(
+                222,
+                100,
+                "карточка гостя",
+                bot_module.dump_report(report),
+            )
+            await self.state.set_state(CheckStates.waiting_phone.state)
+            message = MagicMock()
+            message.from_user = SimpleNamespace(id=222, username="model")
+            message.chat = SimpleNamespace(id=100)
+            message.answer = AsyncMock()
+            message.bot = MagicMock()
+            message.bot.send_message = AsyncMock(
+                return_value=SimpleNamespace(message_id=8)
+            )
+            active_checks = bot_module.ActiveCheckStore()
+
+            message.text = "📋 Мой лист ожидания (1)"
+            await bot_module.handle_bottom_menu(
+                message, repository, active_checks, settings
+            )
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+            self.assertEqual(message.bot.send_message.await_args.args[1], "карточка гостя")
+            self.assertNotIn(
+                bot_module.WAITING_BLOCK_TEXT,
+                [call.args[1] for call in message.bot.send_message.await_args_list],
+            )
+
+            message.text = "🛠 Техподдержка"
+            await bot_module.handle_bottom_menu(
+                message, repository, active_checks, settings
+            )
+            support = message.answer.await_args.args[0]
+            self.assertIn("Написать в техподдержку", support)
+            self.assertIn('href="https://t.me/Video_lifeee"', support)
+            self.assertIn("@Video_lifeee", support)
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+
+            message.text = "💳 Статус подписки"
+            await bot_module.handle_bottom_menu(
+                message, repository, active_checks, settings
+            )
+            status = message.answer.await_args.args[0]
+            self.assertIn("Баланс: 1 250 $", status)
+            self.assertIn("Осталось запросов: 299", status)
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+
+            message.text = "📋 Мой лист ожидания (0)"
+            repository.resolve_waiting_item(repository.open_waiting_items(222)[0].id)
+            await bot_module.handle_bottom_menu(
+                message, repository, active_checks, settings
+            )
+            self.assertEqual(
+                message.answer.await_args.args[0],
+                "В листе ожидания пока нет контактов",
+            )
+            self.assertEqual(
+                message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
+                "📋 Мой лист ожидания (0)",
+            )
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+
+            message.text = "+79991234567"
+            message.answer = AsyncMock(return_value=MagicMock(edit_text=AsyncMock(), chat=SimpleNamespace(id=100), message_id=9))
+            intimcity = MagicMock()
+            intimcity.check_fast = AsyncMock(
+                return_value=(
+                    CheckReport(
+                        check_type="phone",
+                        query="+79991234567",
+                        stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+                        reviews=[],
+                    ),
+                    set(),
+                )
+            )
+            await bot_module.handle_phone_input(
+                message,
+                self.state,
+                intimcity,
+                active_checks,
+                settings,
+                repository,
+                MagicMock(sync_pending=AsyncMock()),
+                MagicMock(),
+            )
+            intimcity.check_fast.assert_awaited()
+            repository.close()
 
 
 if __name__ == "__main__":
