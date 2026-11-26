@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import json
 import logging
 import re
@@ -78,6 +79,8 @@ logging.basicConfig(
 # Prevent third-party HTTP/aiogram logs from printing sensitive tokens or user data
 logging.getLogger("aiogram.event").setLevel(logging.WARNING)
 logger = logging.getLogger("intimcity_bot")
+_WAITING_BLOCK_IDS: dict[int, int] = {}
+_WAITING_PACK_IDS: dict[int, list[int]] = {}
 NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 WELCOME_TEXT = (
@@ -412,8 +415,6 @@ def _waiting_item_for_message(
 ) -> WaitingItem | None:
     if not items:
         return None
-    if len(items) == 1:
-        return items[0]
     blob = _message_blob(message) if message is not None else ""
     blob_digits = re.sub(r"\D", "", blob)
     scored: list[tuple[int, WaitingItem]] = []
@@ -520,6 +521,44 @@ async def _publish_bottom_menu(target: Message, waiting_count: int) -> None:
             continue
 
 
+async def _await_if_needed(outcome: Any) -> None:
+    if inspect.isawaitable(outcome):
+        await outcome
+
+
+async def _delete_chat_message(bot: Bot, chat_id: int, message_id: int) -> None:
+    try:
+        await _await_if_needed(bot.delete_message(chat_id, message_id))
+    except TelegramBadRequest:
+        return
+
+
+async def _delete_message(message: Message | None) -> None:
+    if message is None:
+        return
+    try:
+        await _await_if_needed(message.delete())
+    except TelegramBadRequest:
+        return
+
+
+def _remember_pack_message(chat_id: int, message_id: Any) -> None:
+    if not isinstance(message_id, int):
+        return
+    bucket = _WAITING_PACK_IDS.setdefault(chat_id, [])
+    if message_id not in bucket:
+        bucket.append(message_id)
+
+
+async def _delete_waiting_block(bot: Bot, chat_id: int) -> None:
+    message_ids = list(_WAITING_PACK_IDS.pop(chat_id, []))
+    block_id = _WAITING_BLOCK_IDS.pop(chat_id, None)
+    if block_id is not None and block_id not in message_ids:
+        message_ids.append(block_id)
+    for message_id in message_ids:
+        await _delete_chat_message(bot, chat_id, message_id)
+
+
 async def _sync_bottom_menu(
     target: Message,
     access_repository: AccessRepository,
@@ -565,14 +604,18 @@ async def _send_waiting_pack(
                 parse_mode=item.parse_mode or None,
                 link_preview_options=NO_LINK_PREVIEW,
             )
-        if last is not None:
+            if last is not None:
+                _remember_pack_message(chat_id, getattr(last, "message_id", None))
+        if last is not None and isinstance(getattr(last, "message_id", None), int):
             ctx.result_message_id = last.message_id
     if include_block:
-        await bot.send_message(
+        sent = await bot.send_message(
             chat_id,
             WAITING_BLOCK_TEXT,
             reply_markup=bottom_menu_keyboard(len(items)),
         )
+        if sent is not None and isinstance(getattr(sent, "message_id", None), int):
+            _WAITING_BLOCK_IDS[chat_id] = sent.message_id
 
 
 async def _stop_for_waiting_list(
@@ -1842,6 +1885,16 @@ async def cb_select_status(
         )
         return
 
+    # Acknowledge the tap before any site request. Otherwise Telegram
+    # shows the button as dead for the whole check timeout.
+    needs_lookup = (
+        ctx.resolve_task is not None and not ctx.resolve_task.done()
+    ) or not ctx.report.record_id
+    if needs_lookup:
+        await callback.answer("Ищу карточку...")
+    else:
+        await callback.answer()
+
     if ctx.resolve_task is not None and not ctx.resolve_task.done():
         await ctx.resolve_task
 
@@ -1856,10 +1909,8 @@ async def cb_select_status(
             )
         except Exception:
             logger.warning("Could not resolve the status row.")
-            await callback.answer(
-                "Сайт не ответил. Нажмите кнопку ещё раз.",
-                show_alert=True,
-            )
+            if callback.message:
+                await callback.message.answer("Сайт не ответил. Нажмите кнопку ещё раз.")
             return
         if record_id:
             ctx.report = CheckReport(
@@ -1887,10 +1938,6 @@ async def cb_select_status(
         )
         ctx.saved = True
         active_checks.remove(token)
-        await callback.answer(
-            "Эту отметку сохранить уже нельзя. Контакт снят с листа.",
-            show_alert=True,
-        )
         if callback.message:
             if remaining:
                 notice = (
@@ -1914,22 +1961,24 @@ async def cb_select_status(
         pending_status=status.value,
         pending_comment="",
     )
-    await callback.answer()
 
     if callback.message:
         if status == RecordStatus.GEMOR:
-            await callback.message.answer(
+            sent = await callback.message.answer(
                 f"Выбран статус: {status.label}\n\n"
                 "Для статуса «Геморы» нужно указать комментарий "
                 "с описанием инцидента.\nВведите комментарий:",
                 reply_markup=comment_prompt_keyboard(allow_skip=False),
             )
         else:
-            await callback.message.answer(
+            sent = await callback.message.answer(
                 f"Выбран статус: {status.label}\n\n"
                 "Введите комментарий (пометку) или нажмите «Пропустить»:",
                 reply_markup=comment_prompt_keyboard(allow_skip=True),
             )
+        prompt_id = getattr(sent, "message_id", None)
+        if isinstance(prompt_id, int):
+            await state.update_data(status_prompt_id=prompt_id)
 
 
 @router.message(CheckStates.waiting_status_comment)
@@ -1979,10 +2028,13 @@ async def handle_status_comment_input(
 
     await state.set_state(CheckStates.confirming_status)
     await state.update_data(pending_comment=clean_comment)
-    await message.answer(
+    sent = await message.answer(
         format_status_preview(status, clean_comment),
         reply_markup=confirm_status_keyboard(),
     )
+    preview_id = getattr(sent, "message_id", None)
+    if isinstance(preview_id, int):
+        await state.update_data(status_preview_id=preview_id)
 
 
 @router.callback_query(F.data == "st_act:skip", CheckStates.waiting_status_comment)
@@ -1990,6 +2042,11 @@ async def cb_skip_comment(
     callback: CallbackQuery,
     state: FSMContext,
     active_checks: ActiveCheckStore,
+    bot: Bot | None = None,
+    intimcity: IntimCityService | None = None,
+    gpt_analyzer: GPTAnalyzer | None = None,
+    access_repository: AccessRepository | None = None,
+    premium_asks: PremiumAskStore | None = None,
 ) -> None:
     data = await state.get_data()
     token = data.get("pending_token", "")
@@ -2011,22 +2068,29 @@ async def cb_skip_comment(
 
     await state.set_state(CheckStates.confirming_status)
     await state.update_data(pending_comment="")
-    await callback.answer()
-
-    preview = format_status_preview(status, "")
-    if callback.message:
-        await callback.message.edit_text(preview, reply_markup=confirm_status_keyboard())
+    if bot is None or intimcity is None:
+        await callback.answer()
+        preview = format_status_preview(status, "")
+        if callback.message:
+            await callback.message.edit_text(preview, reply_markup=confirm_status_keyboard())
+        return
+    await cb_confirm_save_status(
+        callback,
+        state,
+        bot,
+        intimcity,
+        active_checks,
+        gpt_analyzer=gpt_analyzer,
+        access_repository=access_repository,
+        premium_asks=premium_asks,
+    )
 
 
 @router.callback_query(F.data == "st_act:cancel")
 async def cb_cancel_status(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.answer("Отменено")
-    if callback.message:
-        try:
-            await callback.message.edit_text("❌ Изменение статуса отменено.")
-        except TelegramBadRequest:
-            pass
+    await _delete_message(callback.message)
 
 
 async def _clear_status_state(state: FSMContext) -> None:
@@ -2097,7 +2161,7 @@ async def cb_confirm_save_status(
         )
 
     try:
-        updated_report, status_note = await intimcity.apply_status_and_comment(
+        _updated_report, status_note = await intimcity.apply_status_and_comment(
             check_type=check_type,
             query_value=ctx.report.query,
             record_id=ctx.report.record_id,
@@ -2162,90 +2226,48 @@ async def cb_confirm_save_status(
             )
         return
 
-    # Success: mark saved, drop ephemeral context, clear FSM state (no history stored)
+    # Success: the site already has the mark. Drop the prompts so they
+    # do not stay in the dialog, and take the buttons off the card.
+    logger.info("Status saved for %s: %s", ctx.report.query, hide_source_name(status_note))
+    flow = await state.get_data()
     ctx.saved = True
     ctx.saving = False
     if ctx.waiting_id is not None and access_repository is not None:
         access_repository.resolve_waiting_item(ctx.waiting_id)
     active_checks.remove(token)
     await _clear_status_state(state)
+    remaining = (
+        access_repository.open_waiting_items(callback.from_user.id)
+        if access_repository is not None
+        else []
+    )
+    try:
+        await _await_if_needed(
+            bot.edit_message_reply_markup(
+                chat_id=ctx.chat_id,
+                message_id=ctx.result_message_id,
+                reply_markup=result_keyboard(check_type.value, can_mark=False),
+            )
+        )
+    except TelegramBadRequest:
+        pass
+    seen: set[int] = set()
+    current_id = getattr(callback.message, "message_id", None) if callback.message else None
+    if isinstance(current_id, int):
+        seen.add(current_id)
+    await _delete_message(callback.message)
+    for raw_id in (flow.get("status_prompt_id"), flow.get("status_preview_id")):
+        if isinstance(raw_id, int) and raw_id not in seen:
+            seen.add(raw_id)
+            await _delete_chat_message(bot, ctx.chat_id, raw_id)
+    if not remaining:
+        await _delete_waiting_block(bot, ctx.chat_id)
     if callback.message is not None and access_repository is not None:
         await _sync_bottom_menu(
             callback.message,
             access_repository,
             callback.from_user.id,
         )
-
-    final_report = updated_report or ctx.report
-    updated_text = format_check_report(
-        final_report,
-        applied_status_note=hide_source_name(status_note),
-    )
-    if ctx.secondary_lookup_text is not None:
-        analysis_text = ctx.analysis_text
-        if gpt_analyzer is not None:
-            refreshed = await gpt_analyzer.analyze(
-                final_report,
-                format_check_report(final_report, for_display=False),
-                ctx.secondary_lookup_text,
-            )
-            if refreshed is not None:
-                analysis_text = refreshed
-        updated_text = format_combined_report(
-            updated_text,
-            analysis_text,
-        )
-    parse_mode = "HTML" if ctx.secondary_lookup_text is not None else None
-    updated_chunks = split_telegram_messages(updated_text, max_len=TELEGRAM_MAX_MESSAGE_LEN)
-    final_markup = result_keyboard(check_type.value, can_mark=False)
-
-    # Update the original result message in Telegram
-    if not ctx.is_multipart and len(updated_chunks) == 1:
-        try:
-            await bot.edit_message_text(
-                chat_id=ctx.chat_id,
-                message_id=ctx.result_message_id,
-                text=updated_chunks[0],
-                reply_markup=final_markup,
-                parse_mode=parse_mode,
-                link_preview_options=NO_LINK_PREVIEW,
-            )
-        except TelegramBadRequest:
-            logger.warning("Could not edit original result message text; sending fresh update.")
-            await bot.send_message(
-                chat_id=ctx.chat_id,
-                text=updated_chunks[0],
-                reply_markup=final_markup,
-                parse_mode=parse_mode,
-                link_preview_options=NO_LINK_PREVIEW,
-            )
-    else:
-        # Remove status buttons from the previous multipart result tail and send updated summary
-        try:
-            await bot.edit_message_reply_markup(
-                chat_id=ctx.chat_id,
-                message_id=ctx.result_message_id,
-                reply_markup=final_markup,
-            )
-        except TelegramBadRequest:
-            pass
-        for idx, chunk in enumerate(updated_chunks):
-            is_last = idx == len(updated_chunks) - 1
-            await bot.send_message(
-                chat_id=ctx.chat_id,
-                text=chunk,
-                reply_markup=final_markup if is_last else None,
-                parse_mode=parse_mode,
-                link_preview_options=NO_LINK_PREVIEW,
-            )
-
-    if callback.message:
-        try:
-            await callback.message.edit_text(
-                f"✅ Изменения сохранены.\n\n{status_note}"
-            )
-        except TelegramBadRequest:
-            pass
 
 
 @router.callback_query(F.data.startswith("prem:"))

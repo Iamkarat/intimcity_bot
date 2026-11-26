@@ -871,13 +871,20 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 "карточка +79991112233",
                 bot_module.dump_report(report),
             )
-            self.intimcity.resolve_record_id = AsyncMock(
-                return_value=("55501", False, "/blacklist/searchn?tel=79991112233&nph=ok")
-            )
+            order: list[str] = []
+
+            async def resolve_record_id(**_kwargs):
+                order.append("resolve")
+                return ("55501", False, "/blacklist/searchn?tel=79991112233&nph=ok")
+
+            async def answer(*_args, **_kwargs):
+                order.append("answer")
+
+            self.intimcity.resolve_record_id = AsyncMock(side_effect=resolve_record_id)
             cb = MagicMock()
             cb.data = "st:prohod:deadtoken"
             cb.from_user = SimpleNamespace(id=111111)
-            cb.answer = AsyncMock()
+            cb.answer = AsyncMock(side_effect=answer)
             cb.message = MagicMock()
             cb.message.message_id = 36
             cb.message.text = "карточка +79991112233"
@@ -897,7 +904,100 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repository.open_waiting_items(111111)[0].id, revived.waiting_id)
             stored = bot_module.load_report(repository.open_waiting_items(111111)[0].report_json)
             self.assertEqual(stored.record_id, "55501")
+            self.assertEqual(order, ["answer", "resolve"])
             repository.close()
+
+    async def test_saved_card_answers_without_touching_another_contact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79990000001",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+                record_id=None,
+            )
+            repository.add_waiting_item(
+                111111,
+                100,
+                "другой гость +79990000001",
+                bot_module.dump_report(report),
+            )
+            self.intimcity.resolve_record_id = AsyncMock()
+            cb = MagicMock()
+            cb.data = "st:nebil:deadtoken"
+            cb.from_user = SimpleNamespace(id=111111)
+            cb.answer = AsyncMock()
+            cb.message = MagicMock()
+            cb.message.message_id = 40
+            cb.message.text = "уже отмеченная карточка +79990000002"
+            cb.message.html_text = None
+            cb.message.caption = None
+            cb.message.answer = AsyncMock()
+
+            await bot_module.cb_select_status(
+                cb, self.state, self.intimcity, self.active_checks, repository
+            )
+
+            self.intimcity.resolve_record_id.assert_not_awaited()
+            cb.answer.assert_awaited_once()
+            self.assertTrue(cb.answer.call_args.kwargs.get("show_alert"))
+            self.assertEqual(len(repository.open_waiting_items(111111)), 1)
+            repository.close()
+
+    async def test_skip_saves_immediately_and_removes_the_prompt(self) -> None:
+        report = CheckReport(
+            check_type="phone",
+            query="+79991112233",
+            stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+            reviews=[],
+            record_id="55501",
+        )
+        token = self.active_checks.put(
+            bot_module.ActiveCheckContext(
+                user_id=111111,
+                chat_id=100,
+                result_message_id=777,
+                report=report,
+            )
+        )
+        await self.state.set_state(CheckStates.waiting_status_comment)
+        await self.state.update_data(
+            pending_token=token,
+            pending_status="nebil",
+            pending_comment="",
+            status_prompt_id=55,
+        )
+        self.intimcity.apply_status_and_comment = AsyncMock(
+            return_value=(report, "Статус сохранён")
+        )
+        cb = MagicMock()
+        cb.data = "st_act:skip"
+        cb.from_user = SimpleNamespace(id=111111)
+        cb.answer = AsyncMock()
+        cb.message = MagicMock()
+        cb.message.message_id = 55
+        cb.message.edit_text = AsyncMock()
+        cb.message.delete = AsyncMock()
+
+        await bot_module.cb_skip_comment(
+            cb,
+            self.state,
+            self.active_checks,
+            bot=self.bot,
+            intimcity=self.intimcity,
+        )
+
+        cb.answer.assert_awaited()
+        self.intimcity.apply_status_and_comment.assert_awaited_once()
+        self.assertEqual(
+            self.intimcity.apply_status_and_comment.await_args.kwargs["comment"],
+            "",
+        )
+        cb.message.delete.assert_awaited()
+        self.bot.send_message.assert_not_awaited()
+        self.bot.edit_message_text.assert_not_awaited()
+        self.assertIsNone(self.active_checks.get(token))
 
     async def test_status_flow_nebil_with_comment_and_save(self) -> None:
         initial_report = CheckReport(
@@ -968,13 +1068,14 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             comment="Не приехал",
             searchn_url="/blacklist/searchn?tel=%2B79991112233&nph=xyz",
         )
-        # Result message updated in Telegram & ephemeral context evicted
-        self.bot.edit_message_text.assert_awaited_once()
-        edited_text = self.bot.edit_message_text.call_args.kwargs["text"]
-        self.assertIn("2 проверки всего", edited_text)
-        self.assertIn("2 не был ⚪️", edited_text)
-        self.assertNotIn("не отмечен", edited_text)
-        self.assertIn("Статус сохранён", edited_text)
+        self.bot.edit_message_text.assert_not_awaited()
+        self.bot.send_message.assert_not_awaited()
+        self.bot.edit_message_reply_markup.assert_awaited_once()
+        self.assertEqual(
+            self.bot.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard,
+            [],
+        )
+        cb_save.message.delete.assert_called_once()
         self.assertIsNone(self.active_checks.get(token))
         self.assertIsNone(await self.state.get_state())
 
@@ -1044,7 +1145,8 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.intimcity.resolve_record_id = AsyncMock(return_value=(None, True, None))
         await bot_module.cb_select_status(cb, self.state, self.intimcity, self.active_checks)
         cb.answer.assert_awaited_once()
-        self.assertTrue(cb.answer.call_args.kwargs.get("show_alert"))
+        self.assertFalse(cb.answer.call_args.kwargs.get("show_alert"))
+        self.assertIn("нельзя отметить", cb.message.answer.await_args.args[0])
         self.assertIsNone(await self.state.get_state())
 
     async def test_service_safety_guards_without_touching_site(self) -> None:
