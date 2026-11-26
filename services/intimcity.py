@@ -273,8 +273,8 @@ def select_unambiguous_record(
             matching.append(row)
 
     new_matching = [r for r in matching if r["id"] not in before_ids]
-    if len(new_matching) == 1:
-        chosen = new_matching[0]
+    if len(new_matching) >= 1:
+        chosen = new_matching[0] if len(new_matching) == 1 else _pick_latest_row(new_matching)
         return chosen["id"], False, chosen.get("href") or None
 
     if len(new_matching) == 0 and len(matching) == 1:

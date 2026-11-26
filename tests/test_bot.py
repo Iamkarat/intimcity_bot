@@ -855,6 +855,50 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             )
             repository.close()
 
+    async def test_old_status_button_finds_the_site_row_after_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79991112233",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+                record_id=None,
+            )
+            repository.add_waiting_item(
+                111111,
+                100,
+                "карточка +79991112233",
+                bot_module.dump_report(report),
+            )
+            self.intimcity.resolve_record_id = AsyncMock(
+                return_value=("55501", False, "/blacklist/searchn?tel=79991112233&nph=ok")
+            )
+            cb = MagicMock()
+            cb.data = "st:prohod:deadtoken"
+            cb.from_user = SimpleNamespace(id=111111)
+            cb.answer = AsyncMock()
+            cb.message = MagicMock()
+            cb.message.message_id = 36
+            cb.message.text = "карточка +79991112233"
+            cb.message.html_text = None
+            cb.message.caption = None
+            cb.message.answer = AsyncMock()
+
+            await bot_module.cb_select_status(
+                cb, self.state, self.intimcity, self.active_checks, repository
+            )
+
+            self.intimcity.resolve_record_id.assert_awaited_once()
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
+            revived = self.active_checks.get("deadtoken")
+            self.assertIsNotNone(revived)
+            self.assertEqual(revived.report.record_id, "55501")
+            self.assertEqual(repository.open_waiting_items(111111)[0].id, revived.waiting_id)
+            stored = bot_module.load_report(repository.open_waiting_items(111111)[0].report_json)
+            self.assertEqual(stored.record_id, "55501")
+            repository.close()
+
     async def test_status_flow_nebil_with_comment_and_save(self) -> None:
         initial_report = CheckReport(
             check_type="phone",
@@ -997,6 +1041,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb.answer = AsyncMock()
         cb.message = MagicMock()
         cb.message.answer = AsyncMock()
+        self.intimcity.resolve_record_id = AsyncMock(return_value=(None, True, None))
         await bot_module.cb_select_status(cb, self.state, self.intimcity, self.active_checks)
         cb.answer.assert_awaited_once()
         self.assertTrue(cb.answer.call_args.kwargs.get("show_alert"))

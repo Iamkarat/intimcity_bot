@@ -161,6 +161,10 @@ class ActiveCheckStore:
     def get(self, token: str) -> ActiveCheckContext | None:
         return self._items.get(token)
 
+    def keep(self, token: str, ctx: ActiveCheckContext) -> None:
+        self._items[token] = ctx
+        self._items.move_to_end(token)
+
     def remove(self, token: str) -> None:
         self._items.pop(token, None)
 
@@ -388,6 +392,81 @@ def _archive_waiting(
     )
     ctx.waiting_id = item_id
     return item_id
+
+
+def _message_blob(message: Message) -> str:
+    parts: list[str] = []
+    for value in (
+        getattr(message, "html_text", None),
+        getattr(message, "text", None),
+        getattr(message, "caption", None),
+    ):
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+    return "\n".join(parts)
+
+
+def _waiting_item_for_message(
+    items: list[WaitingItem],
+    message: Message | None,
+) -> WaitingItem | None:
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0]
+    blob = _message_blob(message) if message is not None else ""
+    blob_digits = re.sub(r"\D", "", blob)
+    scored: list[tuple[int, WaitingItem]] = []
+    for item in items:
+        score = 0
+        stored = (item.message_text or "").strip()
+        if stored and blob:
+            if stored == blob or stored in blob or blob in stored:
+                score += 100
+        try:
+            query_digits = re.sub(r"\D", "", load_report(item.report_json).query)
+        except (ValueError, TypeError):
+            query_digits = ""
+        if query_digits and query_digits in blob_digits:
+            score += 20
+        if score:
+            scored.append((score, item))
+    if not scored:
+        return None
+    best = max(score for score, _ in scored)
+    winners = [item for score, item in scored if score == best]
+    if len(winners) == 1:
+        return winners[0]
+    return max(winners, key=lambda item: item.id)
+
+
+def _revive_waiting_context(
+    callback: CallbackQuery,
+    access_repository: AccessRepository,
+    active_checks: ActiveCheckStore,
+    token: str,
+) -> ActiveCheckContext | None:
+    """Bind an old result button back to the waiting row after a restart."""
+    items = access_repository.open_waiting_items(callback.from_user.id)
+    item = _waiting_item_for_message(items, callback.message)
+    if item is None:
+        return None
+    try:
+        report = load_report(item.report_json)
+    except (ValueError, TypeError):
+        return None
+    message_id = callback.message.message_id if callback.message else 0
+    ctx = ActiveCheckContext(
+        user_id=item.telegram_id,
+        chat_id=item.chat_id,
+        result_message_id=message_id if isinstance(message_id, int) else 0,
+        report=report,
+        waiting_id=item.id,
+        displayed_text=item.message_text,
+        displayed_parse_mode=item.parse_mode or None,
+    )
+    active_checks.keep(token, ctx)
+    return ctx
 
 
 def _open_waiting_count(access_repository: AccessRepository, user_id: int) -> int:
@@ -1740,6 +1819,8 @@ async def cb_select_status(
         return
 
     ctx = active_checks.get(token)
+    if (ctx is None or ctx.user_id != callback.from_user.id) and access_repository is not None:
+        ctx = _revive_waiting_context(callback, access_repository, active_checks, token)
     if ctx is None or ctx.user_id != callback.from_user.id:
         await callback.answer(
             "Данные этой проверки устарели. Выполните новую проверку.",
@@ -1775,9 +1856,11 @@ async def cb_select_status(
             )
         except Exception:
             logger.warning("Could not resolve the status row.")
-            record_id = None
-            record_ambiguous = True
-            searchn_url = None
+            await callback.answer(
+                "Сайт не ответил. Нажмите кнопку ещё раз.",
+                show_alert=True,
+            )
+            return
         if record_id:
             ctx.report = CheckReport(
                 check_type=ctx.report.check_type,
@@ -1788,6 +1871,11 @@ async def cb_select_status(
                 record_ambiguous=record_ambiguous,
                 searchn_url=searchn_url,
             )
+            if ctx.waiting_id is not None and access_repository is not None:
+                access_repository.update_waiting_report(
+                    ctx.waiting_id,
+                    dump_report(ctx.report),
+                )
 
     if not ctx.report.record_id:
         if ctx.waiting_id is not None and access_repository is not None:
