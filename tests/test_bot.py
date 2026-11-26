@@ -503,7 +503,7 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(
             [[button.text for button in row] for row in menu.keyboard],
             [
-                ["🟢 Новый гость"],
+                ["Новый гость"],
                 ["📋 Мой лист ожидания (3)"],
                 ["🛠 Техподдержка", "💳 Статус подписки"],
             ],
@@ -1253,7 +1253,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(button.text, "🟢 Новый гость")
             self.assertEqual(button.callback_data, "check:phone")
             refreshed = callback.message.answer.await_args_list[1].kwargs["reply_markup"]
-            self.assertEqual(refreshed.keyboard[0][0].text, "🟢 Новый гость")
+            self.assertEqual(refreshed.keyboard[0][0].text, "Новый гость")
             self.assertEqual(refreshed.keyboard[0][0].style, "success")
             self.assertEqual(refreshed.keyboard[1][0].text, "📋 Мой лист ожидания (1)")
 
@@ -1722,10 +1722,10 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
-                "🟢 Новый гость",
+                "Новый гость",
             )
 
-            message.text = "🟢 Новый гость"
+            message.text = "Новый гость"
             await bot_module.handle_bottom_menu(
                 message, repository, active_checks, settings, state=self.state
             )

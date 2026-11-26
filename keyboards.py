@@ -49,7 +49,7 @@ def authorize_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-NEW_GUEST_MENU_BUTTON = "🟢 Новый гость"
+NEW_GUEST_MENU_BUTTON = "Новый гость"
 WAITING_MENU_PREFIX = "📋 Мой лист ожидания"
 SUPPORT_MENU_BUTTON = "🛠 Техподдержка"
 SUBSCRIPTION_MENU_BUTTON = "💳 Статус подписки"
