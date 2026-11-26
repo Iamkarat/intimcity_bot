@@ -44,9 +44,13 @@ phonebook_names — все уникальные подписи из телефо
 используй сведения из записей. Возраст вычисли по полной дате рождения, если готового
 возраста нет. Из нескольких совместимых вариантов ФИО выбери наиболее полное.
 8. summary — короткая рекомендация. Начинай строго со слов
-«Рекомендация президента: ». Сразу после двоеточия пиши вывод:
-брать, не рекомендуется или с оговоркой. Не пиши
-«Президент рекомендует брать данного гостя». Только подтверждённые факты,
+«Рекомендация президента: ». Дальше одно понятное предложение и конкретный факт.
+Если гость чистый: «брать.»
+Если брать не стоит: «не рекомендуется: » и сразу причина, например
+«6 жалоб на пропуски и грубость».
+Если брать можно, но есть минус: «брать можно, но » и сразу этот минус.
+Запрещено отвечать одной фразой «с оговоркой» без объяснения, что именно не так.
+Не пиши «Президент рекомендует брать данного гостя». Только подтверждённые факты,
 без баллов и выдумок.
 """.strip()
 
@@ -183,6 +187,33 @@ def _as_president_recommendation(text: str) -> str:
     elif cleaned[0].isalpha():
         cleaned = cleaned[0].lower() + cleaned[1:]
     return f"Рекомендация президента: {cleaned}"
+
+
+_EMPTY_CAVEAT = re.compile(
+    r"^(?:с оговоркой|можно рассматривать, но стоит учесть отмеченные риски|"
+    r"нужна дополнительная проверка перед решением)\.?$",
+    re.IGNORECASE,
+)
+
+
+def _caveat_from_criteria(criteria: list[Criterion]) -> str:
+    negatives = [item for item in criteria if item.points < 0]
+    if not negatives:
+        return "Рекомендация президента: брать можно, но проверка не идеальная."
+    parts = [f"{item.title.lower()} — {item.reason}" for item in negatives[:3]]
+    return "Рекомендация президента: брать можно, но есть минусы: " + "; ".join(parts) + "."
+
+
+def _finish_recommendation(
+    summary: str,
+    score: int,
+    criteria: list[Criterion],
+) -> str:
+    text = _as_president_recommendation(summary or _recommendation(score))
+    body = text.split(":", 1)[1].strip()
+    if _EMPTY_CAVEAT.match(body):
+        return _caveat_from_criteria(criteria)
+    return text
 
 
 def _recommendation(score: int) -> str:
@@ -537,7 +568,7 @@ def build_rating(
         f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
     summary = str(evidence.get("summary") or "").strip()
-    recommendation = _as_president_recommendation(summary or _recommendation(score))
+    recommendation = _finish_recommendation(summary, score, criteria)
     conclusion: list[str] = [
         "",
         f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",

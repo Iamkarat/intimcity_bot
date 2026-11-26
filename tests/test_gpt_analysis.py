@@ -98,6 +98,18 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             rewritten,
         )
         self.assertNotIn("Президент рекомендует брать", rewritten)
+        caveat = build_rating(
+            self._report(),
+            _evidence(
+                documents_found=[],
+                summary="Рекомендация президента: с оговоркой.",
+            ),
+        )
+        self.assertIn(
+            "Рекомендация президента: брать можно, но есть минусы: документы — не найдены",
+            caveat,
+        )
+        self.assertNotIn("с оговоркой", caveat.casefold())
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
             '<a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',
