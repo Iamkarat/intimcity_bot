@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import inspect
 import json
 import logging
 import re
@@ -432,27 +431,14 @@ def format_subscription_status(
 
 
 async def _publish_bottom_menu(target: Message, waiting_count: int) -> None:
-    """Install the bottom menu, then remove the carrier message."""
+    """Install the bottom menu on a message that stays in the chat."""
     menu = bottom_menu_keyboard(waiting_count)
-    sent = None
     for carrier in ("\u2060", "·"):
         try:
-            sent = await target.answer(carrier, reply_markup=menu)
-            break
+            await target.answer(carrier, reply_markup=menu)
+            return
         except TelegramBadRequest:
-            sent = None
-    if sent is None:
-        return
-    delete = getattr(sent, "delete", None)
-    if not callable(delete):
-        return
-    outcome = delete()
-    if not inspect.isawaitable(outcome):
-        return
-    try:
-        await outcome
-    except Exception:
-        logger.warning("Menu refresh message stayed in the chat.")
+            continue
 
 
 async def _sync_bottom_menu(
@@ -503,7 +489,11 @@ async def _send_waiting_pack(
         if last is not None:
             ctx.result_message_id = last.message_id
     if include_block:
-        await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
+        await bot.send_message(
+            chat_id,
+            WAITING_BLOCK_TEXT,
+            reply_markup=bottom_menu_keyboard(len(items)),
+        )
 
 
 async def _stop_for_waiting_list(
@@ -1735,6 +1725,7 @@ async def cb_select_status(
     state: FSMContext,
     intimcity: IntimCityService,
     active_checks: ActiveCheckStore,
+    access_repository: AccessRepository | None = None,
 ) -> None:
     parts = (callback.data or "").split(":", 2)
     if len(parts) != 3:
@@ -1773,30 +1764,60 @@ async def cb_select_status(
     if ctx.resolve_task is not None and not ctx.resolve_task.done():
         await ctx.resolve_task
 
-    # If background resolution missed the row due to a page reload race, retry once with a fresh reload
-    if not ctx.report.record_id and ctx.before_ids is not None:
-        record_id, record_ambiguous, searchn_url = await intimcity.resolve_record_id(
-            check_type=CheckType(ctx.report.check_type),
-            query_value=ctx.report.query,
-            before_ids=ctx.before_ids,
-            force_reload=True,
-        )
-        ctx.report = CheckReport(
-            check_type=ctx.report.check_type,
-            query=ctx.report.query,
-            stats=ctx.report.stats,
-            reviews=ctx.report.reviews,
-            record_id=record_id,
-            record_ambiguous=record_ambiguous,
-            searchn_url=searchn_url,
-        )
+    # The resent waiting card has no saved row. Try once, then release it.
+    if not ctx.report.record_id:
+        try:
+            record_id, record_ambiguous, searchn_url = await intimcity.resolve_record_id(
+                check_type=CheckType(ctx.report.check_type),
+                query_value=ctx.report.query,
+                before_ids=ctx.before_ids or set(),
+                force_reload=True,
+            )
+        except Exception:
+            logger.warning("Could not resolve the status row.")
+            record_id = None
+            record_ambiguous = True
+            searchn_url = None
+        if record_id:
+            ctx.report = CheckReport(
+                check_type=ctx.report.check_type,
+                query=ctx.report.query,
+                stats=ctx.report.stats,
+                reviews=ctx.report.reviews,
+                record_id=record_id,
+                record_ambiguous=record_ambiguous,
+                searchn_url=searchn_url,
+            )
 
     if not ctx.report.record_id:
+        if ctx.waiting_id is not None and access_repository is not None:
+            access_repository.resolve_waiting_item(ctx.waiting_id)
+        remaining = (
+            access_repository.open_waiting_items(callback.from_user.id)
+            if access_repository is not None
+            else []
+        )
+        ctx.saved = True
+        active_checks.remove(token)
         await callback.answer(
-            "Целевую запись невозможно однозначно определить. "
-            "Операция остановлена.",
+            "Эту отметку сохранить уже нельзя. Контакт снят с листа.",
             show_alert=True,
         )
+        if callback.message:
+            if remaining:
+                notice = (
+                    "Эту карточку уже нельзя отметить. Она снята с листа.\n\n"
+                    "Отметьте оставшиеся карточки выше."
+                )
+            else:
+                notice = (
+                    "Эту карточку уже нельзя отметить. Она снята с листа.\n\n"
+                    "Лист ожидания пуст. Можно снова проверять гостей."
+                )
+            await callback.message.answer(
+                notice,
+                reply_markup=bottom_menu_keyboard(len(remaining)),
+            )
         return
 
     await state.set_state(CheckStates.waiting_status_comment)

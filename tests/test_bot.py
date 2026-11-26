@@ -811,6 +811,50 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.report.record_id, "16711611")
         self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
+    async def test_unresolvable_status_leaves_the_waiting_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79991112233",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+                record_id=None,
+            )
+            waiting_id = repository.add_waiting_item(
+                111111,
+                100,
+                "карточка",
+                bot_module.dump_report(report),
+            )
+            ctx = bot_module.ActiveCheckContext(
+                user_id=111111,
+                chat_id=100,
+                result_message_id=1,
+                report=report,
+                waiting_id=waiting_id,
+            )
+            token = self.active_checks.put(ctx)
+            self.intimcity.resolve_record_id = AsyncMock(return_value=(None, True, None))
+            cb = MagicMock()
+            cb.data = f"st:nebil:{token}"
+            cb.from_user = SimpleNamespace(id=111111)
+            cb.answer = AsyncMock()
+            cb.message = MagicMock()
+            cb.message.answer = AsyncMock()
+
+            await bot_module.cb_select_status(
+                cb, self.state, self.intimcity, self.active_checks, repository
+            )
+
+            self.assertEqual(repository.open_waiting_items(111111), [])
+            self.assertIn("Лист ожидания пуст", cb.message.answer.await_args.args[0])
+            self.assertEqual(
+                cb.message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
+                "📋 Мой лист ожидания (0)",
+            )
+            repository.close()
+
     async def test_status_flow_nebil_with_comment_and_save(self) -> None:
         initial_report = CheckReport(
             check_type="phone",
