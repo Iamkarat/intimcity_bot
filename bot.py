@@ -1108,10 +1108,8 @@ async def _execute_check(
         displayed_parse_mode=parse_mode,
     )
     token = active_checks.put(ctx)
-    archived = False
     if access_repository is not None and ctx.user_id:
         _archive_waiting(access_repository, ctx)
-        archived = True
     markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
@@ -1137,9 +1135,6 @@ async def _execute_check(
                 link_preview_options=NO_LINK_PREVIEW,
             )
         ctx.result_message_id = last_msg.message_id
-
-    if archived and access_repository is not None:
-        await _sync_bottom_menu(message, access_repository, ctx.user_id)
 
     # Resolve record_id in background after user already received the result
     ctx.resolve_task = asyncio.create_task(
