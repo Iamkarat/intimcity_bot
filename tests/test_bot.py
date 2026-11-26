@@ -170,7 +170,7 @@ class TestParserAndFormatting(unittest.TestCase):
         self.assertEqual(stats, CheckStats(total=0, not_visited=0, passed=0, unmarked=0))
         self.assertEqual(reviews, [])
 
-    def test_empty_payload_is_not_proof_of_first_visit(self) -> None:
+    def test_missing_declared_total_without_flag_is_pervahod(self) -> None:
         payload = {
             "declared_total_text": "",
             "not_found_in_checked": False,
@@ -178,32 +178,20 @@ class TestParserAndFormatting(unittest.TestCase):
             "gemor_entries": [],
             "public_notes": [],
         }
-        with self.assertRaises(StatsDiscrepancyError):
-            parse_check_result(payload)
-
-    def test_unavailable_history_is_not_formatted_as_clean(self) -> None:
+        stats, reviews = parse_check_result(payload)
+        self.assertEqual(stats.total, 0)
+        self.assertEqual(reviews, [])
         text = format_check_report(
             CheckReport(
                 check_type="phone",
                 query="+79882846098",
-                stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+                stats=stats,
                 reviews=[],
-                history_available=False,
             )
         )
-        self.assertIn("история проверок и отзывы сейчас недоступны", text)
-        self.assertNotIn("Первоход", text)
-        self.assertNotIn("Геморы не найдены", text)
+        self.assertIn("Первоход", text)
+        self.assertIn("Геморы не найдены", text)
         self.assertNotIn("0 проверок всего", text)
-
-    def test_missing_history_survives_serialization(self) -> None:
-        report = CheckReport(
-            check_type="phone", query="+79991234567",
-            stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
-            reviews=[], history_available=False,
-        )
-        restored = bot_module.load_report(bot_module.dump_report(report))
-        self.assertFalse(restored.history_available)
 
 
     def test_discrepancy_declared_vs_rows_raises(self) -> None:
@@ -488,51 +476,6 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_text = AsyncMock()
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.send_message = AsyncMock()
-
-    async def test_timeout_keeps_action_buttons_and_unavailable_history(self) -> None:
-        message = MagicMock()
-        status_msg = MagicMock()
-        status_msg.edit_text = AsyncMock()
-        message.answer = AsyncMock(return_value=status_msg)
-        message.from_user.id = 111111
-        status_msg.chat.id = 100
-        status_msg.message_id = 123
-        self.intimcity.check_fast = AsyncMock(side_effect=IntimCityTimeoutError("Таймаут"))
-        self.intimcity.resolve_record_id = AsyncMock(return_value=("9876", False, None))
-        lookup = SimpleNamespace(check=AsyncMock(return_value="📱 <b>Телефон:</b> +79991234567"))
-        analyzer = SimpleNamespace(analyze=AsyncMock(return_value="<b>Данные номера</b>"))
-
-        await bot_module._execute_check(
-            message, self.state, self.intimcity, self.active_checks,
-            CheckType.PHONE, "+79991234567", lookup, analyzer,
-        )
-
-        result = status_msg.edit_text.call_args.args[0]
-        self.assertIn("недоступны", result)
-        self.assertNotIn("Первоход", result)
-        self.assertNotIn("Геморы не найдены", result)
-        self.assertFalse(analyzer.analyze.call_args.args[0].history_available)
-        callbacks = [
-            button.callback_data
-            for row in status_msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard
-            for button in row
-        ]
-        for action in ("st:nebil:", "st:prohod:", "st:gemor:", "wait:"):
-            self.assertTrue(any(value.startswith(action) for value in callbacks))
-        token = next(value.rsplit(":", 1)[-1] for value in callbacks if value.startswith("st:nebil:"))
-        ctx = self.active_checks.get(token)
-        self.assertIsNotNone(ctx)
-        await ctx.resolve_task
-        self.assertEqual(ctx.report.record_id, "9876")
-        self.assertFalse(ctx.report.history_available)
-
-        callback = MagicMock()
-        callback.data = "st:nebil:" + token
-        callback.from_user.id = 111111
-        callback.answer = AsyncMock()
-        callback.message.answer = AsyncMock()
-        await bot_module.cb_select_status(callback, self.state, self.intimcity, self.active_checks)
-        self.assertEqual(await self.state.get_state(), CheckStates.waiting_status_comment.state)
 
     async def test_access_middleware_allows_admin_and_onboarding_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

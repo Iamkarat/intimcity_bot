@@ -79,7 +79,6 @@ class CheckReport:
     record_id: str | None = None
     record_ambiguous: bool = False
     searchn_url: str | None = None
-    history_available: bool = True
 
 
 def _classify_status(raw_status: str) -> str:
@@ -246,8 +245,8 @@ def parse_check_result(raw_payload: dict[str, Any]) -> tuple[CheckStats, list[Mo
     m_total = _DECLARED_TOTAL_RE.search(declared_text)
     if m_total:
         declared_total = int(m_total.group(1))
-    elif not_found_in_checked and not probivka_rows:
-        # Нулевую историю принимаем только при явном ответе «не найден».
+    elif not probivka_rows:
+        # Нет строки «Ранее проверялся» и нет дневных записей — перваход / пустая статистика.
         declared_total = 0
     else:
         raise StatsDiscrepancyError(
@@ -387,12 +386,6 @@ def format_check_report(
     for_display: bool = True,
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
-    if not report.history_available:
-        return (
-            "⚠️ Проверка неполная: история проверок и отзывы сейчас недоступны.\n"
-            "Нельзя определить, проверялся ли номер раньше и есть ли жалобы. "
-            "Повторите проверку позже."
-        )
     stats = report.stats
     has_city_data = bool(
         stats.total
@@ -405,7 +398,7 @@ def format_check_report(
         or stats.virt
     )
     if not has_city_data:
-        sections = ["История проверок не найдена", "В полученных данных жалоб нет"]
+        sections = ["Первоход", "Геморы не найдены"]
         if applied_status_note:
             sections.append(applied_status_note)
         return "\n\n".join(sections).strip()
@@ -445,10 +438,7 @@ def format_check_report(
     sections.append("\n".join(summary_lines))
 
     if not report.reviews:
-        sections.append(
-            "Тексты жалоб недоступны; в истории есть отметки «гемор»."
-            if stats.gemor else "Геморы не найдены"
-        )
+        sections.append("Геморы не найдены")
     else:
         review_lines: list[str] = ["Геморы найдены 🔴"]
         for rev in report.reviews:

@@ -229,7 +229,6 @@ def dump_report(report: CheckReport) -> str:
             "record_id": report.record_id,
             "record_ambiguous": report.record_ambiguous,
             "searchn_url": report.searchn_url,
-            "history_available": report.history_available,
         },
         ensure_ascii=False,
     )
@@ -278,7 +277,6 @@ def load_report(payload: str) -> CheckReport:
         record_id=str(record_id) if record_id else None,
         record_ambiguous=bool(data.get("record_ambiguous")) if isinstance(data, dict) else False,
         searchn_url=str(searchn_url) if searchn_url else None,
-        history_available=bool(data.get("history_available", True)),
     )
 
 
@@ -661,7 +659,6 @@ async def _resolve_record_background(
             record_id=record_id,
             record_ambiguous=record_ambiguous,
             searchn_url=searchn_url,
-            history_available=ctx.report.history_available,
         )
         if ctx.waiting_id is not None and access_repository is not None:
             access_repository.update_waiting_report(ctx.waiting_id, dump_report(ctx.report))
@@ -735,13 +732,12 @@ async def _execute_check(
     )
 
     if report is None and usable_void:
-        # Сбой истории не означает нулевую историю или отсутствие жалоб.
+        # Источник пустой или недоступен — всё равно отдаём карточку второго источника.
         report = CheckReport(
             check_type=check_type.value,
             query=query,
             stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
             reviews=[],
-            history_available=False,
         )
         before_ids = set()
         formatted = format_check_report(report)
@@ -1496,7 +1492,6 @@ async def cb_select_status(
             record_id=record_id,
             record_ambiguous=record_ambiguous,
             searchn_url=searchn_url,
-            history_available=ctx.report.history_available,
         )
 
     if not ctx.report.record_id:
