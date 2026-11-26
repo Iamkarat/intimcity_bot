@@ -457,10 +457,36 @@ class IntimCityService:
                 break
             await page.wait_for_load_state("domcontentloaded")
 
+    def _origin_for(self, page: Page) -> str:
+        """Stay on the mirror the site actually opened. Auth hosts stay on the configured one."""
+        configured = urlparse(self._settings.intimcity_url)
+        fallback = f"{configured.scheme}://{configured.netloc}"
+        current = urlparse(page.url or "")
+        host = (current.hostname or "").lower()
+        if current.scheme not in {"http", "https"} or not current.netloc:
+            return fallback
+        if host.startswith("auth.") or host.endswith("intim-city.lol"):
+            return fallback
+        return f"{current.scheme}://{current.netloc}"
+
+    def _check_page_url(self, page: Page) -> str:
+        configured = urlparse(self._settings.intimcity_url)
+        path = configured.path or "/blacklist/probiv"
+        query = f"?{configured.query}" if configured.query else ""
+        return f"{self._origin_for(page)}{path}{query}"
+
+    def _on_check_page(self, page: Page) -> bool:
+        target_path = urlparse(self._settings.intimcity_url).path.rstrip("/")
+        current = page.url or ""
+        return (
+            urlparse(current).path.rstrip("/") == target_path
+            and "auth=none" not in current.lower()
+        )
+
     async def _open_target_page_locked(self, page: Page) -> None:
         for attempt in range(2):
             try:
-                await page.goto(self._settings.intimcity_url, wait_until="domcontentloaded")
+                await page.goto(self._check_page_url(page), wait_until="domcontentloaded")
                 break
             except PlaywrightError as exc:
                 if attempt == 0 and "interrupted by another navigation" in str(exc).lower():
@@ -500,8 +526,7 @@ class IntimCityService:
             # Clear expired cookies and re-open /admin.php so the site redirects cleanly to the login form.
             if self._context is not None:
                 await self._context.clear_cookies()
-            parsed = urlparse(self._settings.intimcity_url)
-            admin_url = f"{parsed.scheme}://{parsed.netloc}/admin.php"
+            admin_url = f"{self._origin_for(page)}/admin.php"
             logger.info(
                 "Admin login form not visible on %s; cleared cookies and navigating to %s",
                 page.url,
@@ -1030,14 +1055,33 @@ class IntimCityService:
         else:
             await self._dismiss_modals(page)
 
-        self._stage = "форма проверки"
-        before_rows = await self._read_probiv_table_rows_locked(page)
-        before_ids = {r["id"] for r in before_rows}
+        if not self._on_check_page(page):
+            logger.warning(
+                "Check opened %s instead of the form page; signing in again.",
+                page.url,
+            )
+            self._stage = "вход в личный кабинет"
+            await self._perform_login_locked(page)
 
+        self._stage = "форма проверки"
         input_loc = page.locator(field.input_selector).first
         submit_loc = page.locator(field.submit_selector).first
+        try:
+            await input_loc.wait_for(state="visible", timeout=8000)
+        except PlaywrightTimeoutError:
+            logger.warning(
+                "Check form is not visible on %s; signing in again.",
+                page.url,
+            )
+            self._stage = "вход в личный кабинет"
+            await self._perform_login_locked(page)
+            self._stage = "форма проверки"
+            input_loc = page.locator(field.input_selector).first
+            submit_loc = page.locator(field.submit_selector).first
+            await input_loc.wait_for(state="visible")
 
-        await input_loc.wait_for(state="visible")
+        before_rows = await self._read_probiv_table_rows_locked(page)
+        before_ids = {r["id"] for r in before_rows}
         await input_loc.fill(query_value)
 
         # Mark current document so resolve_record_id can detect when the site's 1s reload finishes

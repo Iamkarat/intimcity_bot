@@ -935,6 +935,26 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                     comment="   ",
                 )
 
+    async def test_check_page_stays_on_the_mirror_that_opened(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svc = IntimCityService(_make_settings(Path(tmpdir) / "welcome.jpg"))
+            mirror = SimpleNamespace(url="https://m.intimcity.bid/user.php")
+            self.assertEqual(
+                svc._check_page_url(mirror),
+                "https://m.intimcity.bid/blacklist/probiv",
+            )
+            self.assertFalse(svc._on_check_page(mirror))
+            cabinet = SimpleNamespace(url="https://a.intimcity.bid/user.php")
+            self.assertEqual(
+                svc._check_page_url(cabinet),
+                "https://a.intimcity.bid/blacklist/probiv",
+            )
+            auth = SimpleNamespace(url="https://auth.intim-city.lol/login")
+            self.assertEqual(
+                svc._check_page_url(auth),
+                "https://rlc.intimcity.cards/blacklist/probiv",
+            )
+
     async def test_check_fast_fails_fast_on_timeout(self) -> None:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
