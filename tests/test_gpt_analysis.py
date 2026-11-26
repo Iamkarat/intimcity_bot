@@ -31,7 +31,7 @@ def _evidence(**overrides):
         "country": "Россия",
         "bank_identity": "Владимир Александрович О.",
         "phonebook_names": ["Владимир", "Владимир Обухов"],
-        "summary": "Президент рекомендует брать данного гостя.",
+        "summary": "Рекомендация президента: брать.",
     }
     result.update(overrides)
     return result
@@ -82,7 +82,22 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую</b>",
             result,
         )
-        self.assertIn("<i>Президент рекомендует брать данного гостя.</i>", result)
+        self.assertIn("<i>Рекомендация президента: брать.</i>", result)
+        rewritten = build_rating(
+            self._report(),
+            _evidence(
+                summary=(
+                    "Президент рекомендует брать данного гостя: не рекомендуется — "
+                    "зафиксировано 6 случаев «гемор»."
+                )
+            ),
+        )
+        self.assertIn(
+            "<i>Рекомендация президента: не рекомендуется — "
+            "зафиксировано 6 случаев «гемор».</i>",
+            rewritten,
+        )
+        self.assertNotIn("Президент рекомендует брать", rewritten)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
             '<a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',

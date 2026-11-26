@@ -43,8 +43,11 @@ phonebook_names — все уникальные подписи из телефо
 верхнюю сводку. Если в сводке написано «Нет данных», но сведения есть в записях,
 используй сведения из записей. Возраст вычисли по полной дате рождения, если готового
 возраста нет. Из нескольких совместимых вариантов ФИО выбери наиболее полное.
-8. summary — короткая рекомендация в стиле «Президент рекомендует брать данного
-гостя: ...», основанная только на подтверждённых фактах, без баллов и выдумок.
+8. summary — короткая рекомендация. Начинай строго со слов
+«Рекомендация президента: ». Сразу после двоеточия пиши вывод:
+брать, не рекомендуется или с оговоркой. Не пиши
+«Президент рекомендует брать данного гостя». Только подтверждённые факты,
+без баллов и выдумок.
 """.strip()
 
 RESPONSE_SCHEMA = {
@@ -155,14 +158,44 @@ def _rating_color(score: int) -> str:
     return "🔴"
 
 
+_OLD_POSITIVE = re.compile(
+    r"^президент\s+рекомендует\s+брать\s+данного\s+гостя\s*[:.]?\s*",
+    re.IGNORECASE,
+)
+_OLD_NEGATIVE = re.compile(
+    r"^президент\s+не\s+рекомендует\s+брать\s+данного\s+гостя\s*[:.]?\s*",
+    re.IGNORECASE,
+)
+_ALREADY_LABELED = re.compile(
+    r"^рекомендация\s+президента\s*:?\s*",
+    re.IGNORECASE,
+)
+
+
+def _as_president_recommendation(text: str) -> str:
+    cleaned = text.strip()
+    negative = bool(_OLD_NEGATIVE.match(cleaned))
+    cleaned = _OLD_NEGATIVE.sub("", cleaned)
+    cleaned = _OLD_POSITIVE.sub("", cleaned)
+    cleaned = _ALREADY_LABELED.sub("", cleaned).strip(" \t:—-")
+    if not cleaned:
+        cleaned = "не брать." if negative else "брать."
+    elif cleaned[0].isalpha():
+        cleaned = cleaned[0].lower() + cleaned[1:]
+    return f"Рекомендация президента: {cleaned}"
+
+
 def _recommendation(score: int) -> str:
     if score >= 85:
-        return "Президент рекомендует брать данного гостя."
+        return "Рекомендация президента: брать."
     if score >= 75:
-        return "Гостя можно рассматривать, но стоит учесть отмеченные риски."
+        return (
+            "Рекомендация президента: можно рассматривать, "
+            "но стоит учесть отмеченные риски."
+        )
     if score >= 60:
-        return "Рекомендуется дополнительная проверка перед решением."
-    return "Президент не рекомендует брать данного гостя."
+        return "Рекомендация президента: нужна дополнительная проверка перед решением."
+    return "Рекомендация президента: не брать."
 
 
 def _format_points(value: int) -> str:
@@ -504,7 +537,7 @@ def build_rating(
         f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
     summary = str(evidence.get("summary") or "").strip()
-    recommendation = summary or _recommendation(score)
+    recommendation = _as_president_recommendation(summary or _recommendation(score))
     conclusion: list[str] = [
         "",
         f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",
