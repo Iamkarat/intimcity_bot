@@ -981,6 +981,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb.message.message_id = 55
         cb.message.edit_text = AsyncMock()
         cb.message.delete = AsyncMock()
+        cb.message.answer = AsyncMock()
 
         await bot_module.cb_skip_comment(
             cb,
@@ -997,6 +998,9 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             "",
         )
         cb.message.delete.assert_awaited()
+        saved = cb.message.answer.await_args.args[0]
+        self.assertIn("✅ Изменения сохранены.", saved)
+        self.assertIn("Статус сохранён", saved)
         self.bot.send_message.assert_not_awaited()
         self.bot.edit_message_text.assert_not_awaited()
         self.assertIsNone(self.active_checks.get(token))
@@ -1057,6 +1061,8 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb_save.answer = AsyncMock()
         cb_save.message = MagicMock()
         cb_save.message.edit_text = AsyncMock()
+        cb_save.message.answer = AsyncMock()
+        cb_save.message.delete = AsyncMock()
 
         await bot_module.cb_confirm_save_status(
             cb_save, self.state, self.bot, self.intimcity, self.active_checks
@@ -1077,7 +1083,11 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.bot.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard,
             [],
         )
-        cb_save.message.delete.assert_called_once()
+        cb_save.message.delete.assert_awaited()
+        saved = cb_save.message.answer.await_args.args[0]
+        self.assertIn("✅ Изменения сохранены.", saved)
+        self.assertIn("✅ Статус сохранён: 🟡 Не были", saved)
+        self.assertIn("Не приехал", saved)
         self.assertIsNone(self.active_checks.get(token))
         self.assertIsNone(await self.state.get_state())
 
@@ -1399,7 +1409,10 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         )
 
         callback.message.answer.assert_awaited()
-        self.assertEqual(callback.message.answer.await_args.args[0], "Сколько гость оставил?")
+        self.assertEqual(
+            callback.message.answer.await_args_list[0].args[0],
+            "Сколько гость оставил?",
+        )
         ask = asks.pop(token)
         self.assertIsNotNone(ask)
         self.assertEqual(ask.query, "+79991112233")

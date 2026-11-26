@@ -2281,12 +2281,16 @@ async def cb_confirm_save_status(
             await _delete_chat_message(bot, ctx.chat_id, raw_id)
     if not remaining:
         await _delete_waiting_block(bot, ctx.chat_id)
-    if callback.message is not None and access_repository is not None:
-        await _sync_bottom_menu(
-            callback.message,
-            access_repository,
-            callback.from_user.id,
-        )
+    notice = f"✅ Изменения сохранены.\n\n{hide_source_name(status_note)}"
+    menu = (
+        bottom_menu_keyboard(len(remaining))
+        if access_repository is not None
+        else None
+    )
+    if callback.message is not None:
+        await callback.message.answer(notice, reply_markup=menu)
+    else:
+        await bot.send_message(ctx.chat_id, notice, reply_markup=menu)
 
 
 @router.callback_query(F.data.startswith("prem:"))
