@@ -503,10 +503,12 @@ class TestRecordDisambiguationAndValidators(unittest.TestCase):
         self.assertEqual(
             [[button.text for button in row] for row in menu.keyboard],
             [
+                ["🟢 Новый гость"],
                 ["📋 Мой лист ожидания (3)"],
                 ["🛠 Техподдержка", "💳 Статус подписки"],
             ],
         )
+        self.assertEqual(menu.keyboard[0][0].style, "success")
 
 
 class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
@@ -599,7 +601,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             )
             welcome_menu = msg.answer.await_args_list[1].kwargs["reply_markup"]
             self.assertEqual(
-                welcome_menu.keyboard[0][0].text,
+                welcome_menu.keyboard[1][0].text,
                 "📋 Мой лист ожидания (0)",
             )
 
@@ -850,7 +852,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repository.open_waiting_items(111111), [])
             self.assertIn("Лист ожидания пуст", cb.message.answer.await_args.args[0])
             self.assertEqual(
-                cb.message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
+                cb.message.answer.await_args.kwargs["reply_markup"].keyboard[1][0].text,
                 "📋 Мой лист ожидания (0)",
             )
             repository.close()
@@ -1251,7 +1253,9 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(button.text, "🟢 Новый гость")
             self.assertEqual(button.callback_data, "check:phone")
             refreshed = callback.message.answer.await_args_list[1].kwargs["reply_markup"]
-            self.assertEqual(refreshed.keyboard[0][0].text, "📋 Мой лист ожидания (1)")
+            self.assertEqual(refreshed.keyboard[0][0].text, "🟢 Новый гость")
+            self.assertEqual(refreshed.keyboard[0][0].style, "success")
+            self.assertEqual(refreshed.keyboard[1][0].text, "📋 Мой лист ожидания (1)")
 
             self.assertIsNotNone(ctx.waiting_id)
             self.assertEqual(
@@ -1713,8 +1717,26 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
                 "В листе ожидания пока нет контактов",
             )
             self.assertEqual(
-                message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
+                message.answer.await_args.kwargs["reply_markup"].keyboard[1][0].text,
                 "📋 Мой лист ожидания (0)",
+            )
+            self.assertEqual(
+                message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].text,
+                "🟢 Новый гость",
+            )
+
+            message.text = "🟢 Новый гость"
+            await bot_module.handle_bottom_menu(
+                message, repository, active_checks, settings, state=self.state
+            )
+            self.assertEqual(
+                message.answer.await_args.args[0],
+                "Введите номер телефона для проверки:",
+            )
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+            self.assertEqual(
+                message.answer.await_args.kwargs["reply_markup"].keyboard[0][0].style,
+                "success",
             )
             self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
 

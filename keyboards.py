@@ -49,16 +49,23 @@ def authorize_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+NEW_GUEST_MENU_BUTTON = "🟢 Новый гость"
 WAITING_MENU_PREFIX = "📋 Мой лист ожидания"
 SUPPORT_MENU_BUTTON = "🛠 Техподдержка"
 SUBSCRIPTION_MENU_BUTTON = "💳 Статус подписки"
 
 
 def bottom_menu_keyboard(waiting_count: int) -> ReplyKeyboardMarkup:
-    """Persistent bottom menu. The first row is the waiting list and its count."""
+    """Persistent bottom menu. The first row starts a new check."""
     count = max(0, int(waiting_count))
     return ReplyKeyboardMarkup(
         keyboard=[
+            [
+                KeyboardButton(
+                    text=NEW_GUEST_MENU_BUTTON,
+                    style="success",
+                )
+            ],
             [KeyboardButton(text=f"{WAITING_MENU_PREFIX} ({count})")],
             [
                 KeyboardButton(text=SUPPORT_MENU_BUTTON),

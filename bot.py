@@ -29,6 +29,7 @@ from aiogram.types import (
 
 from config import Settings, load_settings
 from keyboards import (
+    NEW_GUEST_MENU_BUTTON,
     SUBSCRIPTION_MENU_BUTTON,
     SUPPORT_MENU_BUTTON,
     WAITING_MENU_PREFIX,
@@ -1617,7 +1618,8 @@ async def cb_main_menu(
 def _is_bottom_menu(message: Message) -> bool:
     text = (message.text or "").strip()
     return (
-        text.startswith(WAITING_MENU_PREFIX)
+        text == NEW_GUEST_MENU_BUTTON
+        or text.startswith(WAITING_MENU_PREFIX)
         or text == SUPPORT_MENU_BUTTON
         or text == SUBSCRIPTION_MENU_BUTTON
     )
@@ -1629,11 +1631,28 @@ async def handle_bottom_menu(
     access_repository: AccessRepository,
     active_checks: ActiveCheckStore,
     settings: Settings,
+    state: FSMContext | None = None,
 ) -> None:
     """Bottom-menu buttons answer in place and leave the current input state."""
     text = (message.text or "").strip()
     user_id = message.from_user.id if message.from_user else 0
     menu = bottom_menu_keyboard(_open_waiting_count(access_repository, user_id))
+    if text == NEW_GUEST_MENU_BUTTON:
+        if message.bot is not None and await _stop_for_waiting_list(
+            message.bot,
+            user_id,
+            access_repository,
+            active_checks,
+        ):
+            return
+        if state is not None:
+            await state.clear()
+            await state.set_state(CheckStates.waiting_phone)
+        await message.answer(
+            "Введите номер телефона для проверки:",
+            reply_markup=menu,
+        )
+        return
     if text.startswith(WAITING_MENU_PREFIX):
         items = access_repository.open_waiting_items(user_id) if user_id else []
         if not items:
