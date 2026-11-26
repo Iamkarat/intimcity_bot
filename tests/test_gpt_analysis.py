@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from services.custom_emoji import emoji_html, load_custom_emoji_ids
-from services.gpt_analysis import GPTAnalyzer, build_rating
+from services.gpt_analysis import GPTAnalyzer, _enrich_evidence, build_rating
+from services.void_lookup import _format_data
 from services.parser import (
     CheckReport,
     CheckStats,
@@ -38,6 +40,119 @@ def _evidence(**overrides):
 
 
 class TestGPTRating(unittest.IsolatedAsyncioTestCase):
+    def test_conflicting_names_do_not_identify_guest_or_attach_age(self) -> None:
+        void_text = _format_data({
+            "type": "dossier",
+            "summary": {"country": "Россия", "names": ["Случайная Подпись"]},
+            "groups": [
+                {"source": "Документы", "records": [{
+                    "full_name": "Петрова Анна Ивановна", "birth_date": "01.01.1989",
+                    "passport": "1234 567890",
+                }]},
+                {"source": "Альфа Банк", "records": [{"full_name": "Иван Сергеевич П."}]},
+            ],
+        }, "+79991234567")
+        evidence = _enrich_evidence(_evidence(full_name="Петрова Анна Ивановна", age=37), void_text)
+        result = build_rating(self._report(), evidence)
+
+        self.assertEqual(evidence["full_name"], "")
+        self.assertIsNone(evidence["age"])
+        self.assertEqual(evidence["bank_identity"], "Иван Сергеевич П.")
+        self.assertIn("Есть разные ФИО; личность не установлена", result)
+        self.assertIn("<b>Возраст:</b> Нет данных", result)
+        self.assertNotIn("паспорт на Петрова", result)
+
+    def test_phonebook_names_are_not_identity_and_model_facts_are_checked(self) -> None:
+        void_text = _format_data({
+            "type": "dossier", "summary": {}, "found": 120,
+            "groups": [{"source": "Телефонная книга", "records": [{
+                "names": ["Иван Иванов", "Мария Петрова"],
+            }]}],
+        }, "+79991234567")
+        evidence = _enrich_evidence(_evidence(
+            full_name="Мария Петрова", age=38, report_requests=120,
+            bank_identity="Выдуманный Владелец",
+        ), void_text)
+        self.assertEqual(evidence["full_name"], "")
+        self.assertIsNone(evidence["age"])
+        self.assertEqual(evidence["bank_identity"], "")
+        self.assertEqual(evidence["documents_found"], [])
+        self.assertEqual(evidence["qualifying_banks"], [])
+        self.assertEqual(evidence["phonebook_entries"], 2)
+        self.assertIsNone(evidence["report_requests"])
+
+    def test_partial_history_never_gets_clean_recommendation_or_rating(self) -> None:
+        report = replace(self._report(), history_available=False)
+        result = build_rating(report, _evidence(summary="Все чисто. Брать."))
+        self.assertIn("история проверок и отзывы недоступны", result)
+        self.assertIn("Рейтинг не рассчитан", result)
+        self.assertNotIn("Все чисто", result)
+        self.assertNotIn("Рейтинг 100%", result)
+        self.assertNotIn("Уолтер Уайт", result)
+
+    def test_complaints_override_unsubstantiated_positive_model_summary(self) -> None:
+        report = replace(self._report(), stats=CheckStats(
+            total=120, not_visited=93, passed=21, gemor=6, unmarked=0,
+        ), reviews=[ModelReview(date="", category="Гемор", text="Не приехал.")] * 6)
+        result = build_rating(report, _evidence(summary="Чистый гость, брать."))
+        self.assertIn("найдено отзывов с жалобами: 6", result)
+        self.assertNotIn("Чистый гость", result)
+        self.assertNotIn("Уолтер Уайт", result)
+
+    def test_gemor_counters_without_review_text_are_not_clean(self) -> None:
+        report = replace(self._report(), stats=CheckStats(
+            total=120, not_visited=93, passed=21, gemor=6, unmarked=0,
+        ))
+        result = build_rating(report, _evidence())
+        self.assertIn("отметок «гемор»: 6", result)
+        self.assertIn("тексты отзывов не получены", result)
+
+    def test_conflicting_birth_dates_do_not_produce_a_chosen_age(self) -> None:
+        evidence = _enrich_evidence(_evidence(), (
+            "<b>ФИО:</b> Иванов Иван Иванович\n"
+            "<b>Возраст:</b> 38\n"
+            "<b>Дата рождения:</b> 01.01.1988\n"
+            "<b>Дата рождения:</b> 02.02.1990"
+        ))
+        self.assertIsNone(evidence["age"])
+
+    async def test_model_cannot_invent_identity_documents_or_request_count(self) -> None:
+        void_text = _format_data({
+            "type": "dossier", "summary": {"country": "Россия"},
+            "groups": [{"source": "Запись", "records": [{
+                "full_name": "Иванов Пётр Сергеевич", "age": 38,
+            }]}], "found": 120, "sources": 1,
+        }, "+79991234567")
+        analyzer = GPTAnalyzer("secret", requester=AsyncMock(return_value=_evidence(
+            summary="В паспорте и соцпрофиле подтверждён Обухов Владимир.",
+        )))
+        result = await analyzer.analyze(self._report(), "Статистика", void_text)
+        self.assertIn("<b>ФИО:</b> Иванов Пётр Сергеевич", result)
+        self.assertIn("<b>Возраст:</b> 38", result)
+        self.assertIn("<b>Паспорт:</b> ❌", result)
+        self.assertIn("Количество запросов в полученных данных:</b> нет данных", result)
+        self.assertNotIn("Обухов", result)
+        self.assertNotIn("соцпрофиле", result)
+
+    def test_compatible_bank_initials_do_not_create_false_name_conflict(self) -> None:
+        void_text = _format_data({
+            "type": "dossier", "summary": {"full_name": "Иванов Пётр Сергеевич"},
+            "groups": [{"source": "Альфа Банк", "records": [{
+                "full_name": "Пётр Сергеевич И.",
+            }]}],
+        }, "+79991234567")
+        evidence = _enrich_evidence(_evidence(), void_text)
+        self.assertFalse(evidence["identity_conflict"])
+        self.assertEqual(evidence["full_name"], "Иванов Пётр Сергеевич")
+
+    def test_unconfirmed_telegram_record_does_not_identify_a_profile(self) -> None:
+        void_text = _format_data({
+            "type": "dossier", "summary": {},
+            "groups": [{"source": "Произвольная база", "records": [{"telegram_id": "123456789"}]}],
+        }, "+79991234567")
+        result = build_rating(self._report(), _enrich_evidence(_evidence(), void_text))
+        self.assertNotIn("tg://user?id=123456789", result)
+
     def _report(self, serious_review: bool = False) -> CheckReport:
         recent = (date.today() - timedelta(days=30)).strftime("%d.%m.%Y")
         older = (date.today() - timedelta(days=500)).strftime("%d.%m.%Y")
@@ -65,24 +180,39 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         requester = AsyncMock(return_value=_evidence())
         analyzer = GPTAnalyzer("secret", requester=requester)
 
-        result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
+        void_text = _format_data({
+            "type": "dossier",
+            "summary": {
+                "full_name": "Обухов Владимир Александрович",
+                "age": 59,
+                "country": "Россия",
+                "inn": "123456789012",
+                "passport": "4500 123456",
+                "gosuslugi": "123456789",
+                "requests": 5,
+                "names": [f"Подпись {index}" for index in range(12)],
+            },
+            "groups": [{
+                "source": "Альфа Банк, Сбербанк",
+                "records": [{"full_name": "Обухов Владимир Александрович"}],
+            }],
+        }, self._report().query)
+        result = await analyzer.analyze(self._report(), "История", void_text)
 
         self.assertIsNotNone(result)
         self.assertIn("📄 <b>Основные данные</b>", result)
         self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
         self.assertIn("🏦 <b>Банк:</b>", result)
-        self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
+        self.assertIn("Обухов Владимир Александрович (Альфа Банк, Сбербанк)", result)
         self.assertIn("🌐 <b>Контакты:</b>", result)
         self.assertIn("🆔 <b>ИНН:</b> ✅", result)
-        self.assertIn("🧑 <b>Русский</b> ✅", result)
-        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 5 раз", result)
+        self.assertIn("<b>Страна:</b> Россия", result)
+        self.assertNotIn("<b>Русский</b>", result)
+        self.assertIn("<b>Количество запросов в полученных данных:</b> 5 раз", result)
         self.assertIn("✍️ <b>Вывод</b>", result)
-        self.assertIn("Комментарий от создателя", result)
-        self.assertIn(
-            "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую</b>",
-            result,
-        )
-        self.assertIn("<i>Рекомендация президента: брать.</i>", result)
+        self.assertNotIn("Комментарий от создателя", result)
+        self.assertNotIn("Уолтер Уайт", result)
+        self.assertIn("в полученных данных 10 проверок, проходок: 2", result)
         rewritten = build_rating(
             self._report(),
             _evidence(
@@ -92,11 +222,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         )
-        self.assertIn(
-            "<i>Рекомендация президента: не рекомендуется — "
-            "зафиксировано 6 случаев «гемор».</i>",
-            rewritten,
-        )
+        self.assertNotIn("зафиксировано 6", rewritten)
         self.assertNotIn("Президент рекомендует брать", rewritten)
         caveat = build_rating(
             self._report(),
@@ -105,10 +231,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
                 summary="Рекомендация президента: с оговоркой.",
             ),
         )
-        self.assertIn(
-            "Рекомендация президента: брать можно, но есть минусы: документы — не найдены",
-            caveat,
-        )
+        self.assertIn("в полученных данных 10 проверок", caveat)
         self.assertNotIn("с оговоркой", caveat.casefold())
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
@@ -117,13 +240,13 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("<b>Рейтинг 100%</b> 🟡", result)
         self.assertIn("Кто это ?", result)
-        requester.assert_awaited_once_with("IntimCity", "VOID")
+        requester.assert_awaited_once_with("История", void_text)
 
     def test_serious_gemor_reduces_rating_to_zero(self) -> None:
         report = self._report(serious_review=True)
         result = build_rating(
             report,
-            _evidence(serious_gemor=True, gemor_reason="Подтверждено воровство"),
+            _evidence(serious_gemor=True, gemor_reason="Воровство"),
         )
 
         self.assertIn("<b>Рейтинг 20%</b> 🔴", result)
@@ -144,8 +267,9 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🆔 <b>ИНН:</b> ❌", result)
         self.assertIn("🛂 <b>Паспорт:</b> ❌", result)
         self.assertIn("🏛 <b>Гос услуги:</b> ❌", result)
-        self.assertIn("🧑 <b>Не русский</b> ❌", result)
-        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 20 раз", result)
+        self.assertIn("<b>Страна:</b> Казахстан", result)
+        self.assertNotIn("<b>Не русский</b>", result)
+        self.assertIn("<b>Количество запросов в полученных данных:</b> 20 раз", result)
 
     def test_who_is_this_links_telegram_when_available(self) -> None:
         result = build_rating(
@@ -235,7 +359,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
         requester.assert_not_awaited()
 
-    async def test_card_uses_values_from_full_records_when_ai_misses_them(self) -> None:
+    async def test_phonebook_names_are_contacts_not_confirmed_identity(self) -> None:
         evidence = _evidence(
             full_name="",
             age=None,
@@ -258,7 +382,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         expected_age = date.today().year - 1967 - (
             (date.today().month, date.today().day) < (3, 14)
         )
-        self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
+        self.assertIn("<b>ФИО:</b> Нет данных", result)
         self.assertIn(f"<b>Возраст:</b> {expected_age}", result)
         self.assertIn("<b>Страна:</b> Россия", result)
         self.assertIn("Обухов Владимир Александрович, Владимир Обухов", result)

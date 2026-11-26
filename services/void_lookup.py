@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime
+from itertools import permutations
 from typing import Any
 
 import aiohttp
@@ -123,9 +124,26 @@ def _best_name(values: list[str]) -> str | None:
     if not plausible:
         return None
     best = max(plausible, key=lambda value: (len(value.split()), len(value)))
-    best_parts = {part.casefold() for part in best.split()}
+
+    def parts(value: str) -> list[str]:
+        return re.findall(r"[^\W\d_]+", value.casefold().replace("ё", "е"))
+
+    best_parts = parts(best)
+
+    def compatible(value: str) -> bool:
+        candidate = parts(value)
+        if not candidate or len(candidate) > len(best_parts) or len(best_parts) > 6:
+            return False
+        return any(
+            all(
+                left == right or (min(len(left), len(right)) == 1 and left[0] == right[0])
+                for left, right in zip(candidate, ordered)
+            )
+            for ordered in permutations(best_parts, len(candidate))
+        )
+
     if any(
-        not {part.casefold() for part in value.split()}.issubset(best_parts)
+        not compatible(value)
         for value in plausible
     ):
         return None

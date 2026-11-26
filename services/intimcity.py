@@ -703,30 +703,13 @@ class IntimCityService:
     async def _wait_and_extract_searchn_payload(self, result_page: Page) -> dict[str, Any]:
         """Wait for /blacklist/searchn content and extract structured stats & reviews DOM."""
         await result_page.wait_for_function(
-            """(stopMarkers) => {
-                if (document.getElementById('tblusersprobivka')) return true;
-                const text = (document.body.innerText || '');
-                if (text.includes('Поиск в списке проверявшихся') || text.includes('Поиск в списке геморов')) {
-                    return true;
-                }
-                const kids = Array.from(document.body.children);
-                const anchorIdx = kids.findIndex(
-                    (el) => (el.classList && el.classList.contains('probiv_everyday'))
-                        || el.id === 'car_form'
-                );
-                const tail = anchorIdx >= 0 ? kids.slice(anchorIdx + 1) : kids;
-                for (const el of tail) {
-                    const tag = el.tagName.toLowerCase();
-                    if (tag === 'script' || tag === 'style' || tag === 'br' || tag === 'form') continue;
-                    if (el.id === 'UnbindList' || el.id === 'flashcontent' || el.id === 'oPersistDiv') continue;
-                    const t = (el.innerText || '').trim();
-                    if (!t) continue;
-                    if (stopMarkers.some((m) => t.includes(m))) break;
-                    return true;
-                }
-                return false;
+            r"""() => {
+                const text = document.body.innerText || '';
+                const checkedText = text.split('Поиск в списке геморов')[0];
+                // A heading or an unrelated element is not a completed result.
+                return /Ранее\s+проверялся\s*:\s*\d+/i.test(text)
+                    || /Поиск в списке проверявшихся[^]*?(ничего не найдено|не проверялся)/i.test(checkedText);
             }""",
-            arg=list(RESULT_STOP_MARKERS),
             timeout=self._settings.request_timeout_ms,
         )
 
@@ -744,7 +727,7 @@ class IntimCityService:
                     const clone = checkedDiv.cloneNode(true);
                     clone.querySelectorAll('#tblusersinfo, #tblusersprobivka, #timeline, script, style').forEach((n) => n.remove());
                     declaredTotalText = (clone.innerText || '').trim();
-                    const lower = declaredTotalText.toLowerCase();
+                    const lower = declaredTotalText.split('Поиск в списке геморов')[0].toLowerCase();
                     notFoundInChecked = lower.includes('ничего не найдено') || lower.includes('не проверялся');
                 }
 

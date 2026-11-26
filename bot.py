@@ -229,6 +229,7 @@ def dump_report(report: CheckReport) -> str:
             "record_id": report.record_id,
             "record_ambiguous": report.record_ambiguous,
             "searchn_url": report.searchn_url,
+            "history_available": report.history_available,
         },
         ensure_ascii=False,
     )
@@ -277,6 +278,7 @@ def load_report(payload: str) -> CheckReport:
         record_id=str(record_id) if record_id else None,
         record_ambiguous=bool(data.get("record_ambiguous")) if isinstance(data, dict) else False,
         searchn_url=str(searchn_url) if searchn_url else None,
+        history_available=bool(data.get("history_available", True)),
     )
 
 
@@ -732,12 +734,13 @@ async def _execute_check(
     )
 
     if report is None and usable_void:
-        # Источник пустой или недоступен — всё равно отдаём карточку второго источника.
+        # Сбой истории не означает нулевую историю или отсутствие жалоб.
         report = CheckReport(
             check_type=check_type.value,
             query=query,
             stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
             reviews=[],
+            history_available=False,
         )
         before_ids = set()
         formatted = format_check_report(report)
@@ -778,6 +781,16 @@ async def _execute_check(
         return
 
     chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
+    if not report.history_available:
+        for index, chunk in enumerate(chunks):
+            sender = status_msg.edit_text if index == 0 else message.answer
+            await sender(
+                chunk,
+                reply_markup=result_keyboard(check_type.value, can_mark=False),
+                parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+        return
     ctx = ActiveCheckContext(
         user_id=message.from_user.id if message.from_user else 0,
         chat_id=status_msg.chat.id,
