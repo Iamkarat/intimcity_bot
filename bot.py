@@ -1872,6 +1872,7 @@ async def run_bot(settings: Settings) -> None:
     dp = Dispatcher(storage=MemoryStorage())
 
     access_repository = AccessRepository(settings.access_db_path)
+    access_repository.queue_sheet_refresh()
     imported = access_repository.import_legacy(settings.verified_users_path)
     if imported:
         logger.info("Imported %d legacy users into access database.", imported)

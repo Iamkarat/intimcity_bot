@@ -59,17 +59,14 @@ class GoogleSheetsCRM:
         )
         client = gspread.service_account_from_dict(credentials)
         spreadsheet = client.open_by_key(self._spreadsheet_id)
-        worksheets: dict[str, Any] = {}
-        for title in ("Модели", "Агентства"):
-            try:
-                worksheet = spreadsheet.worksheet(title)
-            except gspread.WorksheetNotFound:
-                worksheet = spreadsheet.add_worksheet(title=title, rows=1000, cols=20)
-            if not worksheet.row_values(1):
-                worksheet.update([HEADERS], "A1:L1")
-            worksheets[title] = worksheet
-        self._worksheets = worksheets
-        return worksheets
+        try:
+            worksheet = spreadsheet.worksheet("Модели")
+        except gspread.WorksheetNotFound:
+            worksheet = spreadsheet.add_worksheet(title="Модели", rows=1000, cols=20)
+        if not worksheet.row_values(1):
+            worksheet.update([HEADERS], "A1:L1")
+        self._worksheets = {"Модели": worksheet}
+        return self._worksheets
 
     @staticmethod
     def _row(user: UserAccess) -> list[Any]:
@@ -106,18 +103,9 @@ class GoogleSheetsCRM:
                 return index
         return None
 
-    def _delete_telegram_row(self, worksheet: Any, telegram_id: str) -> None:
-        row_index = self._row_for_telegram(worksheet, telegram_id)
-        if row_index:
-            worksheet.delete_rows(row_index)
-
     def _upsert_sync(self, user: UserAccess) -> None:
-        worksheets = self._connect()
-        title = "Агентства" if user.role == "agency" else "Модели"
+        worksheet = self._connect()["Модели"]
         telegram_id = str(user.telegram_id)
-        if user.role == "agency":
-            self._delete_telegram_row(worksheets["Модели"], telegram_id)
-        worksheet = worksheets[title]
         row = self._row(user)
         row_index = self._row_for_telegram(worksheet, telegram_id)
         if row_index:

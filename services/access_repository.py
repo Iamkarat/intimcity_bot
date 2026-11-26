@@ -162,6 +162,13 @@ class AccessRepository:
         if "assigned_to" not in key_columns:
             self._db.execute("ALTER TABLE access_keys ADD COLUMN assigned_to INTEGER")
 
+    def queue_sheet_refresh(self) -> None:
+        rows = self._db.execute(
+            "SELECT telegram_id FROM users WHERE phone <> ''"
+        ).fetchall()
+        for row in rows:
+            self._queue_sync(int(row["telegram_id"]))
+
     def _queue_sync(self, telegram_id: int) -> None:
         self._db.execute(
             """

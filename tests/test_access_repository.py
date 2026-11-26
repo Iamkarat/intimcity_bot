@@ -157,6 +157,14 @@ class TestAccessRepository(unittest.TestCase):
         self.assertEqual(self.repository.waiting_blocks(6001), [])
         self.assertEqual(self.repository.open_waiting_items(6001)[0].id, fresh)
 
+    def test_queue_sheet_refresh_puts_users_with_phone_back_in_outbox(self) -> None:
+        self._prepare_user(1001, "+79990000001")
+        self.repository.mark_synced(1001)
+        self.assertEqual(self.repository.pending_sync_users(), [])
+        self.repository.queue_sheet_refresh()
+        pending = self.repository.pending_sync_users()
+        self.assertEqual([user.telegram_id for user in pending], [1001])
+
 
 
 if __name__ == "__main__":
