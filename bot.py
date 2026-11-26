@@ -48,6 +48,7 @@ from services.intimcity import (
     IntimCityService,
     IntimCityTimeoutError,
     ManualVerificationRequiredError,
+    RecordNotInUnmarkedError,
     RecordStatus,
     sanitize_site_comment,
 )
@@ -192,7 +193,7 @@ WAITING_SAVED_ALERT = (
 )
 WAITING_BLOCK_TEXT = (
     "Мы не сможем продолжить, пока вы не поставите кнопку под ответом.\n\n"
-    "Отметьте «Не были», «Проходящие» или «Геморы» по контактам ниже. "
+    "Отметьте «Не были», «Проходящие» или «Геморы» по контактам выше. "
     "После этого можно снова проверять."
 )
 
@@ -302,7 +303,6 @@ async def _send_waiting_pack(
     if not items:
         return
     chat_id = items[0].chat_id
-    await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
     for item in items:
         report = load_report(item.report_json)
         ctx = ActiveCheckContext(
@@ -328,6 +328,7 @@ async def _send_waiting_pack(
             )
         if last is not None:
             ctx.result_message_id = last.message_id
+    await bot.send_message(chat_id, WAITING_BLOCK_TEXT)
 
 
 async def _stop_for_waiting_list(
@@ -1698,6 +1699,34 @@ async def cb_confirm_save_status(
             comment=comment,
             searchn_url=ctx.report.searchn_url,
         )
+    except RecordNotInUnmarkedError:
+        ctx.saving = False
+        ctx.saved = True
+        await _clear_status_state(state)
+        if ctx.waiting_id is not None and access_repository is not None:
+            access_repository.resolve_waiting_item(ctx.waiting_id)
+        active_checks.remove(token)
+        remaining = (
+            access_repository.open_waiting_items(callback.from_user.id)
+            if access_repository is not None
+            else []
+        )
+        if remaining:
+            notice = (
+                "Эта проверка уже не числится среди неотвеченных, "
+                "поэтому статус сохранить нельзя. Контакт снят с листа ожидания.\n\n"
+                "Отметьте оставшиеся карточки выше. "
+                "После этого можно снова проверять."
+            )
+        else:
+            notice = (
+                "Эта проверка уже не числится среди неотвеченных, "
+                "поэтому статус сохранить нельзя. Контакт снят с листа ожидания.\n\n"
+                "Лист ожидания пуст. Можно снова проверять гостей."
+            )
+        if callback.message:
+            await callback.message.edit_text(notice)
+        return
     except (
         ManualVerificationRequiredError,
         IntimCityTimeoutError,

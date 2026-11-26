@@ -100,6 +100,10 @@ class ManualVerificationRequiredError(IntimCityError):
     """Site requested CAPTCHA, 2FA, or another manual confirmation."""
 
 
+class RecordNotInUnmarkedError(IntimCityError):
+    """Stored check is no longer on the unmarked list, so it cannot be marked."""
+
+
 @dataclass(frozen=True)
 class FieldSelectors:
     form_selector: str
@@ -174,6 +178,25 @@ def sanitize_site_comment(raw: str) -> str:
     """Apply the same character filter used by IntimCity's prepareText()."""
     cleaned = _SITE_ALLOWED_COMMENT_RE.sub("", raw.strip())
     return cleaned.strip()
+
+
+def _row_contact_norms(check_type: CheckType, row: dict[str, str]) -> set[str]:
+    norms: set[str] = set()
+    contact = normalize_contact_for_match(check_type, row.get("contactText", ""))
+    if contact:
+        norms.add(contact)
+    row_href = row.get("href") or ""
+    if row_href:
+        qs = parse_qs(urlparse(row_href).query)
+        raw = ""
+        if check_type == CheckType.PHONE and "tel" in qs:
+            raw = qs["tel"][0]
+        elif check_type == CheckType.TELEGRAM and "telegram_userid" in qs:
+            raw = qs["telegram_userid"][0]
+        href_norm = normalize_contact_for_match(check_type, raw) if raw else ""
+        if href_norm:
+            norms.add(href_norm)
+    return norms
 
 
 def normalize_contact_for_match(check_type: CheckType, value: str) -> str:
@@ -1280,10 +1303,21 @@ class IntimCityService:
         rows = await self._read_probiv_table_rows_locked(page)
         target_row = next((r for r in rows if r["id"] == record_id), None)
         if target_row is None:
-            raise IntimCityError(
-                "Целевая запись больше не найдена среди неотмеченных проверок "
-                "(возможно, она уже была отмечена ранее). Операция остановлена."
-            )
+            target_norm = normalize_contact_for_match(check_type, query_value)
+            matches = [
+                row
+                for row in rows
+                if row.get("dataType") == check_type.site_data_type
+                and target_norm
+                and target_norm in _row_contact_norms(check_type, row)
+            ]
+            if len(matches) == 1:
+                target_row = matches[0]
+                record_id = str(target_row["id"])
+            else:
+                raise RecordNotInUnmarkedError(
+                    "Эта проверка уже не числится среди неотвеченных."
+                )
 
         if target_row.get("dataType") != check_type.site_data_type:
             raise IntimCityError(

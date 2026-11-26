@@ -1010,15 +1010,75 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(sent, 1)
             texts = [call.args[1] for call in self.bot.send_message.await_args_list]
-            self.assertTrue(any("не сможем продолжить" in text for text in texts))
-            self.assertTrue(any("карточка гостя" in text for text in texts))
-            self.assertTrue(any("вторая карточка" in text for text in texts))
+            self.assertIn("не сможем продолжить", texts[-1])
+            self.assertIn("выше", texts[-1])
+            self.assertNotIn("ниже", texts[-1])
+            self.assertTrue(any("карточка гостя" in text for text in texts[:-1]))
+            self.assertTrue(any("вторая карточка" in text for text in texts[:-1]))
             self.assertEqual(
                 await bot_module.dispatch_waiting_reminders(
                     self.bot, repository, self.active_checks
                 ),
                 0,
             )
+            repository.close()
+
+
+    async def test_missing_unmarked_record_leaves_the_waiting_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79991112233",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+                record_id="55501",
+            )
+            waiting_id = repository.add_waiting_item(
+                111111,
+                100,
+                "карточка гостя",
+                bot_module.dump_report(report),
+            )
+            token = self.active_checks.put(
+                bot_module.ActiveCheckContext(
+                    user_id=111111,
+                    chat_id=100,
+                    result_message_id=777,
+                    report=report,
+                    waiting_id=waiting_id,
+                )
+            )
+            await self.state.set_state(CheckStates.confirming_status)
+            await self.state.update_data(
+                pending_token=token,
+                pending_status="nebil",
+                pending_comment="",
+            )
+            self.intimcity.apply_status_and_comment = AsyncMock(
+                side_effect=bot_module.RecordNotInUnmarkedError("gone")
+            )
+            callback = MagicMock()
+            callback.data = "st_act:save"
+            callback.from_user = SimpleNamespace(id=111111, username="model")
+            callback.answer = AsyncMock()
+            callback.message = MagicMock()
+            callback.message.edit_text = AsyncMock()
+            callback.message.answer = AsyncMock()
+
+            await bot_module.cb_confirm_save_status(
+                callback,
+                self.state,
+                self.bot,
+                self.intimcity,
+                self.active_checks,
+                access_repository=repository,
+            )
+
+            self.assertEqual(repository.open_waiting_items(111111), [])
+            notice = callback.message.edit_text.await_args.args[0]
+            self.assertIn("снят с листа ожидания", notice)
+            self.assertIn("Лист ожидания пуст", notice)
             repository.close()
 
 
