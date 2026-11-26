@@ -82,34 +82,22 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую</b>",
             result,
         )
-        self.assertIn("<i>Рекомендация президента: брать.</i>", result)
-        rewritten = build_rating(
+        self.assertIn(
+            "Рекомендация президента: в полученных данных 10 проверок, проходок: 2; жалобы не найдены.",
+            result,
+        )
+        conflict = build_rating(
             self._report(),
             _evidence(
-                summary=(
-                    "Президент рекомендует брать данного гостя: не рекомендуется — "
-                    "зафиксировано 6 случаев «гемор»."
-                )
+                full_name="Новохвтская Елена Владимировна",
+                bank_identity="Георгий Григорьевич В.",
+                summary="Рекомендация президента: брать можно, но паспорт указывает на другое имя.",
             ),
         )
-        self.assertIn(
-            "<i>Рекомендация президента: не рекомендуется — "
-            "зафиксировано 6 случаев «гемор».</i>",
-            rewritten,
-        )
-        self.assertNotIn("Президент рекомендует брать", rewritten)
-        caveat = build_rating(
-            self._report(),
-            _evidence(
-                documents_found=[],
-                summary="Рекомендация президента: с оговоркой.",
-            ),
-        )
-        self.assertIn(
-            "Рекомендация президента: брать можно, но есть минусы: документы — не найдены",
-            caveat,
-        )
-        self.assertNotIn("с оговоркой", caveat.casefold())
+        self.assertIn("<b>ФИО:</b> Георгий Григорьевич В.", conflict)
+        self.assertIn("В записях разные ФИО", conflict)
+        self.assertNotIn("Уолтер Уайт", conflict)
+        self.assertNotIn("брать можно", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
             '<a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',

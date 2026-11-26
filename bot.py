@@ -738,6 +738,7 @@ async def _execute_check(
             query=query,
             stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
             reviews=[],
+            history_available=False,
         )
         before_ids = set()
         formatted = format_check_report(report)

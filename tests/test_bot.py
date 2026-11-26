@@ -191,6 +191,18 @@ class TestParserAndFormatting(unittest.TestCase):
         )
         self.assertIn("Первоход", text)
         self.assertIn("Геморы не найдены", text)
+        unavailable = format_check_report(
+            CheckReport(
+                check_type="phone",
+                query="+79031783205",
+                stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+                reviews=[],
+                history_available=False,
+            )
+        )
+        self.assertNotIn("Первоход", unavailable)
+        self.assertNotIn("Геморы не найдены", unavailable)
+        self.assertIn("История проверок сейчас недоступна", unavailable)
         self.assertNotIn("0 проверок всего", text)
 
 

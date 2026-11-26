@@ -79,6 +79,7 @@ class CheckReport:
     record_id: str | None = None
     record_ambiguous: bool = False
     searchn_url: str | None = None
+    history_available: bool = True
 
 
 def _classify_status(raw_status: str) -> str:
@@ -386,6 +387,13 @@ def format_check_report(
     for_display: bool = True,
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
+    if not report.history_available:
+        return (
+            "⚠️ История проверок сейчас недоступна.\n"
+            "Нельзя определить, проверялся ли номер раньше и есть ли жалобы. "
+            "Повторите проверку. Ниже только данные второго источника, "
+            "это не значит, что гость новый или что жалоб нет."
+        )
     stats = report.stats
     has_city_data = bool(
         stats.total

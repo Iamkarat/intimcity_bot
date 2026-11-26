@@ -361,8 +361,67 @@ def _fallback_telegram(void_text: str) -> str | None:
     return None
 
 
+def _name_tokens(value: str) -> set[str]:
+    return set(re.findall(r"[A-Za-zА-Яа-яЁё]{2,}", value.casefold().replace("ё", "е")))
+
+
+def _names_compatible(left: str, right: str) -> bool:
+    left_tokens = _name_tokens(left)
+    right_tokens = _name_tokens(right)
+    if not left_tokens or not right_tokens:
+        return False
+    smaller, larger = (
+        (left_tokens, right_tokens)
+        if len(left_tokens) <= len(right_tokens)
+        else (right_tokens, left_tokens)
+    )
+    return smaller.issubset(larger) or len(smaller & larger) >= 2
+
+
+def _factual_recommendation(report: CheckReport, evidence: dict[str, Any]) -> str:
+    if not report.history_available:
+        body = (
+            "история проверок сейчас недоступна. "
+            "Нельзя считать гостя новым и нельзя говорить, что жалоб нет. "
+            "Повторите проверку."
+        )
+    elif report.reviews:
+        quotes = list(
+            dict.fromkeys(
+                " ".join(review.text.split())
+                for review in report.reviews
+                if review.text.strip()
+            )
+        )
+        examples = "; ".join(
+            f"«{text[:160]}{'…' if len(text) > 160 else ''}»" for text in quotes[:2]
+        )
+        body = f"найдено отзывов с жалобами: {len(report.reviews)}."
+        if examples:
+            body += f" В отзывах: {examples}"
+    elif report.stats.gemor:
+        body = (
+            f"найдено отметок «гемор»: {report.stats.gemor}, "
+            "тексты отзывов не получены."
+        )
+    elif report.stats.total == 0:
+        body = "история проверок не найдена."
+    else:
+        body = (
+            f"в полученных данных {report.stats.total} проверок, "
+            f"проходок: {report.stats.passed}; жалобы не найдены."
+        )
+    if evidence.get("identity_conflict"):
+        body += " В записях разные ФИО, личность нужно сверять."
+    return "Рекомендация президента: " + body
+
+
 def _has_bad_review(report: CheckReport, evidence: dict[str, Any]) -> bool:
-    if report.reviews:
+    if not report.history_available:
+        return True
+    if report.reviews or report.stats.gemor:
+        return True
+    if evidence.get("identity_conflict"):
         return True
     return bool(evidence.get("serious_gemor"))
 
@@ -505,6 +564,15 @@ def build_rating(
 
     full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"
     country = str(evidence.get("country") or "").strip() or "Нет данных"
+    bank_identity_raw = str(evidence.get("bank_identity") or "").strip()
+    if (
+        bank_identity_raw
+        and full_name != "Нет данных"
+        and not _names_compatible(full_name, bank_identity_raw)
+    ):
+        evidence = dict(evidence)
+        evidence["identity_conflict"] = True
+        full_name = bank_identity_raw
     age = evidence.get("age")
     age_text = str(age) if isinstance(age, int) and not isinstance(age, bool) else "Нет данных"
     bank_identity = str(evidence.get("bank_identity") or "").strip()
@@ -567,8 +635,7 @@ def build_rating(
         "",
         f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
-    summary = str(evidence.get("summary") or "").strip()
-    recommendation = _finish_recommendation(summary, score, criteria)
+    recommendation = _factual_recommendation(report, evidence)
     conclusion: list[str] = [
         "",
         f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",
@@ -589,7 +656,11 @@ def build_rating(
             f'<a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
             "Соблюдаем регламент работы</a>",
             "",
-            f"<b>Рейтинг {score}%</b> {_rating_color(score)}",
+            (
+                "<b>Рейтинг не рассчитан: история проверок недоступна.</b>"
+                if not report.history_available
+                else f"<b>Рейтинг {score}%</b> {_rating_color(score)}"
+            ),
             who_is_this,
         ]
     )
