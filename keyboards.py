@@ -55,6 +55,20 @@ SUPPORT_MENU_BUTTON = "🛠 Техподдержка"
 SUBSCRIPTION_MENU_BUTTON = "💳 Статус подписки"
 
 
+def support_link_keyboard() -> InlineKeyboardMarkup:
+    """One tap opens the support chat. Reply-keyboard buttons cannot be links."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Техподдержка",
+                    url="https://t.me/Video_lifeee",
+                )
+            ]
+        ]
+    )
+
+
 def bottom_menu_keyboard(waiting_count: int) -> ReplyKeyboardMarkup:
     """Persistent bottom menu. The first row starts a new check."""
     count = max(0, int(waiting_count))

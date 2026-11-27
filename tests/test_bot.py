@@ -1837,10 +1837,9 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
             await bot_module.handle_bottom_menu(
                 message, repository, active_checks, settings
             )
-            support = message.answer.await_args.args[0]
-            self.assertIn("Написать в техподдержку", support)
-            self.assertIn('href="https://t.me/Video_lifeee"', support)
-            self.assertIn("@Video_lifeee", support)
+            support_button = message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+            self.assertEqual(support_button.text, "Техподдержка")
+            self.assertEqual(support_button.url, "https://t.me/Video_lifeee")
             self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
 
             message.text = "💳 Статус подписки"

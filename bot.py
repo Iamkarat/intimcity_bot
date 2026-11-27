@@ -43,6 +43,7 @@ from keyboards import (
     premium_amount_keyboard,
     result_keyboard,
     role_keyboard,
+    support_link_keyboard,
 )
 from services.access_repository import AccessRepository, UserAccess, WaitingItem
 from services.intimcity import (
@@ -1760,11 +1761,8 @@ async def handle_bottom_menu(
         return
     if text == SUPPORT_MENU_BUTTON:
         await message.answer(
-            "Написать в техподдержку\n"
-            '<a href="https://t.me/Video_lifeee">@Video_lifeee</a>',
-            parse_mode="HTML",
-            reply_markup=menu,
-            link_preview_options=NO_LINK_PREVIEW,
+            "Техподдержка",
+            reply_markup=support_link_keyboard(),
         )
         return
     access = access_repository.get_user(user_id) if user_id else None
