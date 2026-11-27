@@ -375,11 +375,6 @@ def _format_history_lines(
     return lines
 
 
-def _checks_without_visits(total: int) -> str:
-    word = _plural_ru(total, "раз", "раза", "раз")
-    return f"Номер проверяли {total} {word}. Подтверждённых визитов нет."
-
-
 HISTORY_UNAVAILABLE_REPORT = (
     "⚠️ Ведутся временные технические работы. Доступна не вся информация.\n"
     "\n"
@@ -388,7 +383,7 @@ HISTORY_UNAVAILABLE_REPORT = (
     "?\n"
     "\n"
     "? проверок всего\n"
-    "? проходок ✅\n"
+    "? был 🟢\n"
     "? не был ⚪\n"
     "\n"
     "Геморы неизвестны"
@@ -416,7 +411,10 @@ def format_check_report(
         or stats.virt
     )
     if not has_city_data:
-        sections = ["Первоход", "Геморы не найдены"]
+        sections = [
+            "Первоход",
+            "Геморы не найдены ✅" if for_display else "Геморы не найдены",
+        ]
         if applied_status_note:
             sections.append(applied_status_note)
         return "\n\n".join(sections).strip()
@@ -430,8 +428,6 @@ def format_check_report(
         )
         if history_lines:
             sections.append("\n".join(history_lines))
-        elif stats.total > 0:
-            sections.append(_checks_without_visits(stats.total))
     else:
         full_history = tuple(
             sorted(stats.history, key=lambda entry: _parse_history_date(entry.date))
@@ -441,11 +437,15 @@ def format_check_report(
             sections.append("\n".join(history_lines))
 
     total_word = _plural_ru(stats.total, "проверка", "проверки", "проверок")
-    passed_word = _plural_ru(stats.passed, "проходка", "проходки", "проходок")
     total_not_visited = stats.not_visited + stats.unmarked
+    if for_display:
+        passed_line = f"{stats.passed} был 🟢"
+    else:
+        passed_word = _plural_ru(stats.passed, "проходка", "проходки", "проходок")
+        passed_line = f"{stats.passed} {passed_word}✅"
     summary_lines: list[str] = [
         f"{stats.total} {total_word} всего",
-        f"{stats.passed} {passed_word}✅",
+        passed_line,
         f"{total_not_visited} не был ⚪️",
     ]
     if stats.gemor > 0:
@@ -456,9 +456,11 @@ def format_check_report(
     sections.append("\n".join(summary_lines))
 
     if not report.reviews:
-        sections.append("Геморы не найдены")
+        sections.append("Геморы не найдены ✅" if for_display else "Геморы не найдены")
     else:
-        review_lines: list[str] = ["Геморы найдены 🔴"]
+        review_lines: list[str] = [
+            "Геморы найдены ❌" if for_display else "Геморы найдены 🔴"
+        ]
         for rev in report.reviews:
             if rev.date:
                 review_lines.append(f"{rev.date} {rev.text}")

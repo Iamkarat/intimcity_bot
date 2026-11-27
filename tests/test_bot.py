@@ -97,9 +97,9 @@ class TestParserAndFormatting(unittest.TestCase):
             "04.10.2025 2 проходящий✅\n"
             "02.10.2025 2 проходящий✅\n\n"
             "38 проверок всего\n"
-            "4 проходки✅\n"
+            "4 был 🟢\n"
             "34 не был ⚪️\n\n"
-            "Геморы не найдены"
+            "Геморы не найдены ✅"
         )
         self.assertEqual(text, expected)
 
@@ -129,10 +129,10 @@ class TestParserAndFormatting(unittest.TestCase):
             "21.11.2026 гемор 🔴\n"
             "10.02.2024 проходящий✅\n\n"
             "5 проверок всего\n"
-            "1 проходка✅\n"
+            "1 был 🟢\n"
             "3 не был ⚪️\n"
             "1 гемор 🔴\n\n"
-            "Геморы найдены 🔴\n"
+            "Геморы найдены ❌\n"
             "21.11.2026 Тушит бычки об женщин"
         )
         self.assertEqual(text, expected)
@@ -213,7 +213,7 @@ class TestParserAndFormatting(unittest.TestCase):
         )
         self.assertEqual(unavailable.splitlines()[2:5], ["?", "?", "?"])
         self.assertIn("? проверок всего", unavailable)
-        self.assertIn("? проходок ✅", unavailable)
+        self.assertIn("? был 🟢", unavailable)
         self.assertIn("? не был ⚪", unavailable)
         self.assertIn("Геморы неизвестны", unavailable)
         self.assertNotIn("0 проверок всего", text)
