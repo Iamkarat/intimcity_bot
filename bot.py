@@ -902,7 +902,7 @@ async def _send_welcome(
         target,
         settings,
         WELCOME_TEXT,
-        main_menu_keyboard(),
+        None,
     )
     await _publish_bottom_menu(target, waiting_count)
 
@@ -1738,7 +1738,7 @@ async def handle_bottom_menu(
             await state.clear()
             await state.set_state(CheckStates.waiting_phone)
         await message.answer(
-            "Введите номер телефона для проверки:",
+            "Введите номер телефона.",
             reply_markup=menu,
         )
         return

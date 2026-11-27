@@ -595,10 +595,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             await bot_module._send_welcome(msg, _make_settings(missing_img))
             msg.answer_photo.assert_not_awaited()
             self.assertEqual(msg.answer.await_args_list[0].args[0], bot_module.WELCOME_TEXT)
-            self.assertEqual(
-                msg.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0].text,
-                "Новый гость",
-            )
+            self.assertIsNone(msg.answer.await_args_list[0].kwargs.get("reply_markup"))
             welcome_menu = msg.answer.await_args_list[1].kwargs["reply_markup"]
             self.assertEqual(
                 welcome_menu.keyboard[1][0].text,
@@ -1875,7 +1872,7 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 message.answer.await_args.args[0],
-                "Введите номер телефона для проверки:",
+                "Введите номер телефона.",
             )
             self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
             self.assertEqual(
