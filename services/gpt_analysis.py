@@ -265,6 +265,11 @@ def _telegram_profile_url(value: str) -> str | None:
     cleaned = value.strip()
     if not cleaned:
         return None
+    if cleaned.startswith("tg://user?id="):
+        user_id = cleaned.removeprefix("tg://user?id=").strip()
+        if re.fullmatch(r"\d{5,15}", user_id):
+            return f"tg://user?id={user_id}"
+        return None
     if cleaned.startswith("https://t.me/") or cleaned.startswith("http://t.me/"):
         return cleaned
     if cleaned.startswith("t.me/"):
@@ -275,6 +280,45 @@ def _telegram_profile_url(value: str) -> str | None:
         return f"https://t.me/{cleaned}"
     if re.fullmatch(r"\d{5,15}", cleaned):
         return f"tg://user?id={cleaned}"
+    return None
+
+
+def _phone_profile_url(value: str) -> str | None:
+    digits = re.sub(r"\D", "", value or "")
+    if len(digits) == 11 and digits.startswith("8"):
+        digits = "7" + digits[1:]
+    elif len(digits) == 10:
+        digits = "7" + digits
+    if not 11 <= len(digits) <= 15:
+        return None
+    return f"https://t.me/+{digits}?profile"
+
+
+def _who_is_this_href(report: CheckReport, raw_telegram: str) -> str | None:
+    username_url = None
+    id_url = None
+    parts = [piece.strip() for piece in raw_telegram.split(",") if piece.strip()]
+    if raw_telegram.strip() and raw_telegram.strip() not in parts:
+        parts.append(raw_telegram.strip())
+    for part in parts:
+        url = _telegram_profile_url(part)
+        if not url:
+            continue
+        if url.startswith("tg://user?id="):
+            id_url = id_url or url
+            continue
+        username_url = url
+        break
+    if username_url:
+        return username_url
+    if report.check_type == "phone":
+        phone_url = _phone_profile_url(report.query)
+        if phone_url:
+            return phone_url
+    if id_url:
+        return id_url
+    if report.check_type == "telegram":
+        return _telegram_profile_url(report.query)
     return None
 
 
@@ -589,13 +633,7 @@ def build_rating(
     document_keys = {value.casefold() for value in documents}
     nationality = _nationality_label(country)
     raw_telegram = str(evidence.get("telegram_url") or "").strip()
-    telegram_url = None
-    for part in [piece.strip() for piece in raw_telegram.split(",") if piece.strip()]:
-        telegram_url = _telegram_profile_url(part)
-        if telegram_url:
-            break
-    if telegram_url is None and raw_telegram:
-        telegram_url = _telegram_profile_url(raw_telegram)
+    telegram_url = _who_is_this_href(report, raw_telegram)
     if telegram_url:
         who_is_this = (
             f'<a href="{html.escape(telegram_url, quote=True)}">Кто это ?</a>'

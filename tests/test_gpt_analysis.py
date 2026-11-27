@@ -146,6 +146,64 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             result,
         )
 
+    def test_who_is_this_links_phone_when_only_number_is_known(self) -> None:
+        result = build_rating(self._report(), _evidence())
+
+        self.assertIn(
+            '<a href="https://t.me/+79991234567?profile">Кто это ?</a>',
+            result,
+        )
+        self.assertNotIn("++", result)
+
+        spaced = self._report()
+        spaced = CheckReport(
+            check_type="phone",
+            query="+7 (903) 257-09-08",
+            stats=spaced.stats,
+            reviews=[],
+        )
+        linked = build_rating(spaced, _evidence())
+        self.assertIn(
+            '<a href="https://t.me/+79032570908?profile">Кто это ?</a>',
+            linked,
+        )
+
+        local = CheckReport(
+            check_type="phone",
+            query="8 903 257 09 08",
+            stats=spaced.stats,
+            reviews=[],
+        )
+        local_result = build_rating(local, _evidence())
+        self.assertIn(
+            '<a href="https://t.me/+79032570908?profile">Кто это ?</a>',
+            local_result,
+        )
+
+    def test_who_is_this_links_telegram_id_when_only_id_is_known(self) -> None:
+        report = self._report()
+        telegram_report = CheckReport(
+            check_type="telegram",
+            query="123456789",
+            stats=report.stats,
+            reviews=[],
+        )
+        result = build_rating(telegram_report, _evidence())
+
+        self.assertIn(
+            '<a href="tg://user?id=123456789">Кто это ?</a>',
+            result,
+        )
+
+        stored = build_rating(
+            telegram_report,
+            _evidence(telegram_url="tg://user?id=555001122"),
+        )
+        self.assertIn(
+            '<a href="tg://user?id=555001122">Кто это ?</a>',
+            stored,
+        )
+
     def test_bad_review_hides_walter_white(self) -> None:
         result = build_rating(
             self._report(serious_review=True),
