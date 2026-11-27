@@ -86,8 +86,7 @@ NO_LINK_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 WELCOME_TEXT = (
     "Здравствуйте! 👁️\n\n"
-    "Добро пожаловать в PRESIDENT CHECK.\n\n"
-    "Выберите тип проверки:"
+    "Добро пожаловать в PRESIDENT SCORE."
 )
 
 INTRO_TEXT = (
