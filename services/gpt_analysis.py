@@ -23,11 +23,14 @@ SYSTEM_PROMPT = """
 Не упоминай названия сайтов, сервисов и источников данных.
 
 Определи:
-1. serious_gemor=true, только если в отзывах описан серьёзный риск:
-воровство, полиция/сотрудник органов, насилие, избиение, опасное поведение,
-эякуляция без согласия или иная причина вне списка допустимых бытовых жалоб.
-Жалобы про большой половой орган, отказ от предоплаты, душность, долгие рассказы,
-хамство и грубость сами по себе НЕ являются серьёзным гемором.
+1. serious_gemor=true, если отзыв описывает плохой случай с гостем словами из списка
+или близкими по смыслу: полиция, мусор, мент, органы, вор, насильник, ударил,
+безгандончик, кончил без презерватива, снял презерватив, дрался, махался, угрожал,
+ксива, слив, шантаж, убежал, украл, спиздил, касса, незаплатил, подмешал, намешал,
+подсыпал, умер, передоз, наркотики, алкоголь, бухой, белка, оружие, пистолет, ствол.
+Учитывай написание вроде «не заплатил» и «наркотики». «Гость угрожал» — true,
+«гость не угрожал» — false. Слова про национальность и этнические оскорбления сами
+по себе не делают отзыв опасным. Бытовые жалобы без такого смысла — false.
 2. documents_found — какие из подтверждённых данных найдены: Госуслуги, паспорт, ИНН.
 3. qualifying_banks — найденные банки, кроме Ozon Банка и Еком Банка.
 excluded_banks — отдельно Ozon Банк и Еком Банк.
@@ -43,15 +46,11 @@ phonebook_names — все уникальные подписи из телефо
 верхнюю сводку. Если в сводке написано «Нет данных», но сведения есть в записях,
 используй сведения из записей. Возраст вычисли по полной дате рождения, если готового
 возраста нет. Из нескольких совместимых вариантов ФИО выбери наиболее полное.
-8. summary — короткая рекомендация. Начинай строго со слов
-«Рекомендация президента: ». Дальше одно понятное предложение и конкретный факт.
-Если гость чистый: «брать.»
-Если брать не стоит: «не рекомендуется: » и сразу причина, например
-«6 жалоб на пропуски и грубость».
-Если брать можно, но есть минус: «брать можно, но » и сразу этот минус.
-Запрещено отвечать одной фразой «с оговоркой» без объяснения, что именно не так.
-Не пиши «Президент рекомендует брать данного гостя». Только подтверждённые факты,
-без баллов и выдумок.
+8. summary — 1–3 предложения по всем переданным данным этой анкеты:
+проходки за последние 12 месяцев, текст отзывов, документы, банки кроме Ozon Банка
+и Еком Банка, число записей телефонной книги, совпадение имени в банках и телефонной
+книге, национальность. Если негатив взят из отзыва, так и напиши.
+Не ставь балл, не выбирай итоговую рекомендацию и не выдумывай факты.
 """.strip()
 
 RESPONSE_SCHEMA = {
@@ -511,7 +510,10 @@ def _format_contacts(names: list[str]) -> str:
     if len(unique) <= 5:
         return ", ".join(unique)
     hidden = len(unique) - 5
-    return f"{', '.join(unique[:5])}, и еще {hidden}"
+    return (
+        f"{', '.join(unique[:5])}\n"
+        f"Ещё {hidden} {_contact_word(hidden)}"
+    )
 
 
 
@@ -593,14 +595,35 @@ def _review_is_dangerous(text: str) -> bool:
     return False
 
 
-def _gemor_kind(report: CheckReport) -> tuple[str, str]:
+def _quote_review(text: str) -> str:
+    quote = " ".join(text.split())
+    if len(quote) > 160:
+        return quote[:160] + "…"
+    return quote
+
+
+def _review_only_negates_danger(text: str) -> bool:
+    normalized = _normalize_review(text)
+    if not normalized:
+        return False
+    saw_term = False
+    for pattern in _DANGEROUS_PATTERNS:
+        for match in pattern.finditer(normalized):
+            saw_term = True
+            if not _REVIEW_NEGATION.search(normalized[: match.start()]):
+                return False
+    return saw_term
+
+
+def _gemor_kind(report: CheckReport, serious_gemor: bool = False) -> tuple[str, str]:
     texts = [review.text.strip() for review in report.reviews if review.text.strip()]
-    for text in texts:
-        if _review_is_dangerous(text):
-            quote = " ".join(text.split())
-            if len(quote) > 160:
-                quote = quote[:160] + "…"
-            return "dangerous", quote
+    negated = bool(texts) and all(_review_only_negates_danger(text) for text in texts)
+    if not negated:
+        for text in texts:
+            if _review_is_dangerous(text):
+                return "dangerous", _quote_review(text)
+        if serious_gemor and texts:
+            return "dangerous", _quote_review(texts[0])
     if texts or report.stats.gemor:
         return "harmless", ""
     return "none", ""
@@ -693,11 +716,12 @@ def _calculate_score(
     name_match: str,
     nationality: str,
     identity_conflict: bool,
+    serious_gemor: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     recent, _older = _passage_periods(report)
     passage_points = 30 if recent else 0
     ratio_points = _ratio_points(report)
-    gemor_kind, dangerous_quote = _gemor_kind(report)
+    gemor_kind, dangerous_quote = _gemor_kind(report, serious_gemor)
     found_docs = _found_documents(documents)
     document_points = 20 if found_docs else -20
     bank_points, bank_note = _bank_points(banks, excluded)
@@ -801,6 +825,26 @@ def _analysis_text(
     return " ".join(sentences)
 
 
+def _source_analysis(
+    summary: str,
+    details: dict[str, Any],
+    identity_conflict: bool,
+) -> str:
+    cleaned = re.sub(
+        r"^(?:рекомендация президента|президент рекомендует брать(?:\s+данного гостя)?)\s*:?\s*",
+        "",
+        (summary or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if len(cleaned) < 40:
+        cleaned = _analysis_text(details, False)
+    if identity_conflict and "разные ФИО" not in cleaned:
+        if cleaned and not cleaned.endswith((".", "!", "?")):
+            cleaned += "."
+        cleaned = f"{cleaned} В записях разные ФИО, личность нужно сверять.".strip()
+    return cleaned
+
+
 def _verdict(score: int) -> tuple[list[str], str]:
     link = html.escape(FORUM_CHANNEL_URL, quote=True)
     if score >= 85:
@@ -897,25 +941,32 @@ def build_rating(
         name_match=name_match,
         nationality=nationality,
         identity_conflict=identity_conflict,
+        serious_gemor=bool(evidence.get("serious_gemor")),
     )
-    analysis = _analysis_text(rating_details, identity_conflict)
+    analysis = _source_analysis(
+        str(evidence.get("summary") or ""),
+        rating_details,
+        identity_conflict,
+    )
 
     nationality_mark = (
         "✅" if nationality == "Русский"
         else ("❌" if nationality == "Не русский" else "❔")
     )
     lines = [
-        f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные:</b>",
-        f"• <b>Телефон:</b> {esc(report.query)}",
-        f"• <b>Страна:</b> {esc(country)}",
-        f"• <b>ФИО:</b> {esc(full_name)}",
-        f"• <b>Возраст:</b> {esc(age_text)}",
+        f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
+        "<blockquote>"
+        f"<b>Телефон:</b> {esc(report.query)}\n"
+        f"<b>Страна:</b> {esc(country)}\n\n"
+        f"<b>ФИО:</b> {esc(full_name)}\n\n"
+        f"<b>Возраст:</b> {esc(age_text)}"
+        "</blockquote>",
         "",
         f"{emoji_html('bank', custom_emoji_ids)} <b>Банк:</b>",
-        esc(bank_text),
+        f"<blockquote>{esc(bank_text)}</blockquote>",
         "",
         f"{emoji_html('contacts', custom_emoji_ids)} <b>Контакты:</b>",
-        f"<i>{esc(contacts_text)}</i>",
+        f"<blockquote><i>{esc(contacts_text)}</i></blockquote>",
         "",
         f"{emoji_html('inn', custom_emoji_ids)} <b>ИНН:</b> "
         f"{'✅' if 'инн' in document_keys else '❌'}",
@@ -952,10 +1003,6 @@ def build_rating(
                 "",
                 "<b>Рекомендации</b>",
                 recommendations,
-                (
-                    f'• <a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
-                    "Соблюдаем регламент работы</a>"
-                ),
                 "",
                 f"<b>Рейтинг {score}%</b> {_rating_color(score)}",
                 who_is_this,

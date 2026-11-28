@@ -62,13 +62,18 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_analyzer_formats_compact_card_and_rating(self) -> None:
-        requester = AsyncMock(return_value=_evidence())
+        requester = AsyncMock(return_value=_evidence(
+            summary=(
+                "За 12 месяцев есть проходки, геморов нет, в банках и телефонной "
+                "книге одно имя, гость русский."
+            ),
+        ))
         analyzer = GPTAnalyzer("secret", requester=requester)
 
         result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
 
         self.assertIsNotNone(result)
-        self.assertIn("📄 <b>Основные данные:</b>", result)
+        self.assertIn("📄 <b>Основные данные</b>", result)
         self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
         self.assertIn("🏦 <b>Банк:</b>", result)
         self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
@@ -82,7 +87,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя. Рекомендую 👍</b>",
             result,
         )
-        self.assertIn("За последние 12 месяцев есть 1 проходка", result)
+        self.assertIn("в банках и телефонной книге одно имя", result)
         conflict = build_rating(
             self._report(),
             _evidence(
@@ -94,7 +99,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>ФИО:</b> Георгий Григорьевич В.", conflict)
         self.assertIn("В записях разные ФИО", conflict)
         self.assertNotIn("Уолтер Уайт", conflict)
-        self.assertNotIn("брать можно", conflict)
+        self.assertIn("паспорт указывает на другое имя", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
             '<a href="https://t.me/+sKrL8ukXGHViMjQy">регламент</a>',
@@ -267,7 +272,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("Имя 1, Имя 2, Имя 3, Имя 4, Имя 5", result)
-        self.assertIn("и еще 2", result)
+        self.assertIn("Ещё 2 контакта", result)
         self.assertNotIn("Имя 6", result)
 
     async def test_missing_key_skips_analysis(self) -> None:
@@ -368,6 +373,26 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         harmless_result = build_rating(harmless, _evidence())
         self.assertIn("<b>Рейтинг 95%</b> 🟡", harmless_result)
         self.assertNotIn("рейтинг обнулён", harmless_result)
+
+    def test_similar_review_zeroes_rating_and_negation_does_not(self) -> None:
+        report = self._report()
+        dangerous = CheckReport(
+            check_type=report.check_type,
+            query=report.query,
+            stats=report.stats,
+            reviews=[ModelReview(date="01.01.2026", category="Гемор", text="вёл себя опасно")],
+        )
+        zeroed = build_rating(dangerous, _evidence(serious_gemor=True, gemor_reason="опасное поведение"))
+        self.assertIn("<b>Рейтинг 0%</b> ⚫️", zeroed)
+
+        denied = CheckReport(
+            check_type=report.check_type,
+            query=report.query,
+            stats=report.stats,
+            reviews=[ModelReview(date="01.01.2026", category="Гемор", text="гость не угрожал")],
+        )
+        kept = build_rating(denied, _evidence(serious_gemor=True))
+        self.assertNotIn("<b>Рейтинг 0%</b>", kept)
 
     def test_score_bands_switch_comment_and_color_together(self) -> None:
         from services.gpt_analysis import _rating_color, _verdict
