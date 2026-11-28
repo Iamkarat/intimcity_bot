@@ -210,29 +210,163 @@ def _format_object_fields(obj: dict[str, Any], prefix: str = "• ") -> list[str
 
 _CHECK_COUNT_KEYS = {
     "requests",
+    "request",
     "request_count",
+    "requestcount",
+    "total_requests",
     "searches",
+    "search",
     "search_count",
+    "searchcount",
     "queries",
+    "query",
     "query_count",
+    "querycount",
     "checks",
+    "check",
     "check_count",
+    "checkcount",
+    "total_checks",
+    "lookups",
+    "lookup",
+    "lookup_count",
+    "lookupcount",
+    "views",
+    "view_count",
+    "interested",
+    "interest",
+    "interested_count",
+    "times_checked",
+    "checked_count",
     "интересовались",
     "запросов",
     "запросы",
+    "запрос",
+    "проверок",
+    "проверки",
+    "количество_запросов",
+    "количество_проверок",
 }
+_DOSSIER_STRUCTURE_KEYS = {"summary", "groups", "found", "sources", "type", "records"}
+_CHECK_PHRASES = (
+    re.compile(r"интересова\w*\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"количеств[оа]\s+запрос\w*\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"количеств[оа]\s+проверок\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"запрос(?:ов|ы|а)?\s*[:\-]\s*(\d+)", re.IGNORECASE),
+    re.compile(r"(\d+)\s+запрос", re.IGNORECASE),
+    re.compile(r"проверял\w*\s+(\d+)\s+раз", re.IGNORECASE),
+    re.compile(r"(\d+)\s+раз\w*\s+проверял", re.IGNORECASE),
+)
 
 
-def _checked_times(data: dict[str, Any], summary: dict[str, Any]) -> int | None:
-    """How many times this phone was checked in the second source."""
-    for source in (data, summary):
-        for key, value in source.items():
-            if str(key).casefold() not in _CHECK_COUNT_KEYS:
-                continue
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                continue
-            return value
+def _phrase_count(text: str) -> int | None:
+    for pattern in _CHECK_PHRASES:
+        match = pattern.search(text)
+        if match:
+            return int(match.group(1))
     return None
+
+
+def _collapse_counts(values: list[int]) -> int | None:
+    """One repeated total stays as-is. Different per-source totals are added."""
+    if not values:
+        return None
+    if len(set(values)) == 1:
+        return values[0]
+    return sum(values)
+
+
+def _as_count(value: Any, depth: int = 0) -> int | None:
+    if depth > 4 or isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and value >= 0 and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"\d+", text):
+            return int(text)
+        return _phrase_count(text)
+    if isinstance(value, dict):
+        for key in ("total", "count", "value", "all", "sum"):
+            if key in value:
+                parsed = _as_count(value[key], depth + 1)
+                if parsed is not None:
+                    return parsed
+        return _count_in_mapping(value, depth + 1)
+    if isinstance(value, list):
+        numbers = [_as_count(item, depth + 1) for item in value]
+        parsed = [item for item in numbers if item is not None]
+        if parsed and len(parsed) == len(value):
+            return sum(parsed)
+    return None
+
+
+def _count_in_mapping(obj: dict[str, Any], depth: int = 0) -> int | None:
+    if depth > 4:
+        return None
+    for key, value in obj.items():
+        if str(key).casefold() not in _CHECK_COUNT_KEYS:
+            continue
+        parsed = _as_count(value, depth + 1)
+        if parsed is not None:
+            return parsed
+    for key, value in obj.items():
+        if str(key).casefold() in _CHECK_COUNT_KEYS | _DOSSIER_STRUCTURE_KEYS:
+            continue
+        if isinstance(value, str):
+            parsed = _phrase_count(value)
+            if parsed is not None:
+                return parsed
+        elif isinstance(value, dict):
+            parsed = _count_in_mapping(value, depth + 1)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _group_checked_times(group: dict[str, Any]) -> int | None:
+    meta = {key: value for key, value in group.items() if key != "records"}
+    group_count = _count_in_mapping(meta)
+    if group_count is not None:
+        return group_count
+    records = group.get("records")
+    if not isinstance(records, list):
+        return None
+    record_counts: list[int] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        parsed = _count_in_mapping(record)
+        if parsed is not None:
+            record_counts.append(parsed)
+    return _collapse_counts(record_counts)
+
+
+def _checked_times(
+    data: dict[str, Any],
+    summary: dict[str, Any],
+    groups: list[dict[str, Any]],
+) -> int | None:
+    """How many times this phone was checked in the second source."""
+    dossier = {
+        key: value
+        for key, value in data.items()
+        if key not in _DOSSIER_STRUCTURE_KEYS
+    }
+    top = _count_in_mapping(dossier)
+    if top is not None:
+        return top
+    summary_count = _count_in_mapping(summary)
+    if summary_count is not None:
+        return summary_count
+    per_group = [
+        count
+        for group in groups
+        if (count := _group_checked_times(group)) is not None
+    ]
+    return _collapse_counts(per_group)
 
 
 def _format_data(data: Any, requested_phone: str) -> str:
@@ -288,7 +422,7 @@ def _format_data(data: Any, requested_phone: str) -> str:
     sources = data.get("sources")
     found_text = str(found) if isinstance(found, int) else str(len(records))
     sources_text = str(sources) if isinstance(sources, int) else str(len(groups))
-    checked_times = _checked_times(data, summary)
+    checked_times = _checked_times(data, summary, groups)
 
     esc = lambda value: html.escape(str(value), quote=False)
     lines = [

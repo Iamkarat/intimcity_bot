@@ -37,8 +37,13 @@ excluded_banks — отдельно Ozon Банк и Еком Банк.
 4. phonebook_entries — количество уникальных подписей телефонных книг.
 5. name_match — match, если имя/фамилия в банках и телефонных книгах явно относятся
 к одному человеку; mismatch при явном противоречии; unknown при нехватке данных.
-6. report_requests — только число у поля «Интересовались»: сколько раз номер
-проверяли во втором источнике. Не бери «Найдено», число записей и число источников.
+6. report_requests — сколько раз номер уже проверяли во втором источнике.
+Бери число у «Интересовались», «Запросов», «Запросы», «Requests», «Queries»,
+«Checks» или из фразы «проверялся N раз». Если у источников разные числа,
+сложи их. Одинаковое число, повторённое в каждом источнике, не складывай.
+Не бери «Найдено», число записей, число источников, возраст и телефон.
+Число бери только из текста второго источника, не из отчёта сайта
+(«проверок всего», «был», «не был»). Если такого счётчика нет, верни null.
 7. full_name, age, country — основные данные человека.
 bank_identity — имя владельца, указанное именно в банковских данных.
 phonebook_names — все уникальные подписи из телефонных книг.
@@ -494,12 +499,86 @@ def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]
     return enriched
 
 
+_CHECK_COUNT_LABELS = (
+    "Интересовались",
+    "Запросов",
+    "Запросы",
+    "Запрос",
+    "Requests",
+    "Request count",
+    "Checks",
+    "Check count",
+    "Queries",
+    "Query count",
+    "Searches",
+    "Search count",
+    "Lookups",
+    "Lookup count",
+    "Количество запросов",
+    "Количество проверок",
+    "Проверок",
+    "Проверки",
+)
+_CHECK_TEXT_PHRASES = (
+    re.compile(r"интересова\w*\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"количеств[оа]\s+запрос\w*\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"количеств[оа]\s+проверок\s*[:\-]?\s*(\d+)", re.IGNORECASE),
+    re.compile(r"запрос(?:ов|ы|а)?\s*[:\-]\s*(\d+)", re.IGNORECASE),
+    re.compile(r"(\d+)\s+запрос", re.IGNORECASE),
+    re.compile(r"проверял\w*\s+(\d+)\s+раз", re.IGNORECASE),
+    re.compile(r"(\d+)\s+раз\w*\s+проверял", re.IGNORECASE),
+)
+
+
+def _first_count(value: str) -> int | None:
+    match = re.search(r"\d+", value)
+    if not match:
+        return None
+    return int(match.group())
+
+
+def _phrase_counts(text: str) -> list[int]:
+    plain = re.sub(r"<[^>]+>", " ", html.unescape(text))
+    found: list[int] = []
+    for pattern in _CHECK_TEXT_PHRASES:
+        found.extend(int(match.group(1)) for match in pattern.finditer(plain))
+    return found
+
+
+def _collapse_counts(values: list[int]) -> int | None:
+    if not values:
+        return None
+    if len(set(values)) == 1:
+        return values[0]
+    return sum(values)
+
+
+def _section_counts(text: str) -> list[int]:
+    labeled = [
+        count
+        for value in _report_field_values(text, *_CHECK_COUNT_LABELS)
+        if (count := _first_count(value)) is not None
+    ]
+    return labeled or _phrase_counts(text)
+
+
 def _checked_times_from_text(void_text: str) -> int | None:
     for value in _report_field_values(void_text, "Интересовались"):
-        match = re.search(r"\d+", value)
-        if match:
-            return int(match.group())
-    return None
+        count = _first_count(value)
+        if count is not None:
+            return count
+    preamble, *sections = re.split(r"Источник\s+\d+\s*:", void_text)
+    preamble_counts = _section_counts(preamble)
+    if preamble_counts:
+        return _collapse_counts(preamble_counts)
+    per_source = [
+        count
+        for section in sections
+        if (count := _collapse_counts(_section_counts(section))) is not None
+    ]
+    if per_source:
+        return _collapse_counts(per_source)
+    return _collapse_counts(_phrase_counts(void_text))
 
 
 def _contact_word(count: int) -> str:

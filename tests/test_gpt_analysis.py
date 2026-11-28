@@ -328,6 +328,47 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("VOID", result)
         self.assertNotIn("void", result)
 
+    def test_president_score_sums_source_checks_and_ignores_found(self) -> None:
+        from services.gpt_analysis import _enrich_evidence
+
+        evidence = _evidence(report_requests=None)
+        void_text = (
+            "📊 <b>Найдено:</b> 13 записей из 7 источников\n"
+            "🗂 <b>Источник 1: Банки</b>\n"
+            "• <b>Requests:</b> 2\n"
+            "🗂 <b>Источник 2: Книги</b>\n"
+            "• <b>Queries:</b> 3"
+        )
+        enriched = _enrich_evidence(evidence, void_text)
+        result = build_rating(self._report(), enriched)
+
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 5 раз", result)
+
+    def test_president_score_keeps_repeated_phrase_once(self) -> None:
+        from services.gpt_analysis import _enrich_evidence
+
+        evidence = _evidence(report_requests=None)
+        void_text = (
+            "🗂 <b>Источник 1: База</b>\n"
+            "• <b>Note:</b> Номер проверялся 4 раза\n"
+            "🗂 <b>Источник 2: Архив</b>\n"
+            "• <b>Note:</b> Номер проверялся 4 раза"
+        )
+        enriched = _enrich_evidence(evidence, void_text)
+        result = build_rating(self._report(), enriched)
+
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 4 раза", result)
+
+    def test_president_score_stays_empty_without_a_check_counter(self) -> None:
+        from services.gpt_analysis import _enrich_evidence
+
+        evidence = _evidence(report_requests=None)
+        void_text = "📊 <b>Найдено:</b> 13 записей из 7 источников"
+        enriched = _enrich_evidence(evidence, void_text)
+        result = build_rating(self._report(), enriched)
+
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> нет данных", result)
+
     def test_unavailable_history_does_not_invent_a_score(self) -> None:
         report = self._report()
         report = report.__class__(**{**report.__dict__, "history_available": False})

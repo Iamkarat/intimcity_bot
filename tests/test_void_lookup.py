@@ -256,3 +256,86 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Паспорт:</b> 4510 123456", result)
         self.assertIn("<b>Адрес:</b> Москва, Тверская, 1", result)
         self.assertIn("<b>Custom field:</b> Полное значение", result)
+        self.assertNotIn("Интересовались", result)
+
+    async def test_check_count_is_summed_across_sources(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"phone": "79991234567"},
+                        "groups": [
+                            {"source": "Банки", "requests": 2, "records": []},
+                            {"source": "Телефонные книги", "queries": 5, "records": []},
+                        ],
+                        "found": 13,
+                        "sources": 2,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("▸ <b>Интересовались:</b> 7", result)
+        self.assertIn("📊 <b>Найдено:</b> 13 записей из 2 источников", result)
+
+    async def test_repeated_check_count_is_not_multiplied(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {"phone": "79991234567"},
+                        "groups": [
+                            {
+                                "source": "База 1",
+                                "records": [{"note": "Номер проверялся 6 раз"}],
+                            },
+                            {
+                                "source": "База 2",
+                                "records": [{"note": "Номер проверялся 6 раз"}],
+                            },
+                        ],
+                        "found": 2,
+                        "sources": 2,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("▸ <b>Интересовались:</b> 6", result)
+
+    async def test_check_count_reads_text_and_nested_fields(self) -> None:
+        requester = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "dossier",
+                        "summary": {
+                            "phone": "79991234567",
+                            "statistics": {"queries": 11},
+                        },
+                        "groups": [],
+                        "found": 4,
+                        "sources": 1,
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", requester=requester)
+
+        result = await lookup.check("+79991234567")
+
+        self.assertIn("▸ <b>Интересовались:</b> 11", result)
