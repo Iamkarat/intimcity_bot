@@ -145,7 +145,7 @@ def _passage_periods(report: CheckReport) -> tuple[int, int]:
     return recent, older
 
 
-FORUM_CHANNEL_URL = "https://t.me/+sKrL8ukXGHViMjQy"
+FORUM_CHANNEL_URL = "https://presidentmodel.io/reglament/"
 CREATOR_COMMENT = (
     "Даже Уолтер Уайт ослеп от чистоты этого гостя. Рекомендую 👍"
 )

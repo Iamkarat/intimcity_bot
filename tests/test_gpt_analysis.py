@@ -102,7 +102,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("паспорт указывает на другое имя", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
-            '<a href="https://t.me/+sKrL8ukXGHViMjQy">регламент</a>',
+            '<a href="https://presidentmodel.io/reglament/">регламент</a>',
             result,
         )
         self.assertIn("<b>Рейтинг 100%</b> 🟡", result)
