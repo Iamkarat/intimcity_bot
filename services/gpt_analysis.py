@@ -511,10 +511,7 @@ def _format_contacts(names: list[str]) -> str:
     if len(unique) <= 5:
         return ", ".join(unique)
     hidden = len(unique) - 5
-    return (
-        f"{', '.join(unique[:5])}\n"
-        f"Ещё {hidden} {_contact_word(hidden)}"
-    )
+    return f"{', '.join(unique[:5])}, и еще {hidden}"
 
 
 
@@ -908,19 +905,17 @@ def build_rating(
         else ("❌" if nationality == "Не русский" else "❔")
     )
     lines = [
-        f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные</b>",
-        "<blockquote>"
-        f"<b>Телефон:</b> {esc(report.query)}\n"
-        f"<b>Страна:</b> {esc(country)}\n\n"
-        f"<b>ФИО:</b> {esc(full_name)}\n\n"
-        f"<b>Возраст:</b> {esc(age_text)}"
-        "</blockquote>",
+        f"{emoji_html('main', custom_emoji_ids)} <b>Основные данные:</b>",
+        f"• <b>Телефон:</b> {esc(report.query)}",
+        f"• <b>Страна:</b> {esc(country)}",
+        f"• <b>ФИО:</b> {esc(full_name)}",
+        f"• <b>Возраст:</b> {esc(age_text)}",
         "",
         f"{emoji_html('bank', custom_emoji_ids)} <b>Банк:</b>",
-        f"<blockquote>{esc(bank_text)}</blockquote>",
+        esc(bank_text),
         "",
         f"{emoji_html('contacts', custom_emoji_ids)} <b>Контакты:</b>",
-        f"<blockquote><i>{esc(contacts_text)}</i></blockquote>",
+        f"<i>{esc(contacts_text)}</i>",
         "",
         f"{emoji_html('inn', custom_emoji_ids)} <b>ИНН:</b> "
         f"{'✅' if 'инн' in document_keys else '❌'}",
@@ -957,6 +952,10 @@ def build_rating(
                 "",
                 "<b>Рекомендации</b>",
                 recommendations,
+                (
+                    f'• <a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
+                    "Соблюдаем регламент работы</a>"
+                ),
                 "",
                 f"<b>Рейтинг {score}%</b> {_rating_color(score)}",
                 who_is_this,

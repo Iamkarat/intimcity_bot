@@ -68,7 +68,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         result = await analyzer.analyze(self._report(), "IntimCity", "VOID")
 
         self.assertIsNotNone(result)
-        self.assertIn("📄 <b>Основные данные</b>", result)
+        self.assertIn("📄 <b>Основные данные:</b>", result)
         self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", result)
         self.assertIn("🏦 <b>Банк:</b>", result)
         self.assertIn("Владимир Александрович О. (Альфа Банк, Сбербанк)", result)
@@ -267,7 +267,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("Имя 1, Имя 2, Имя 3, Имя 4, Имя 5", result)
-        self.assertIn("Ещё 2 контакта", result)
+        self.assertIn("и еще 2", result)
         self.assertNotIn("Имя 6", result)
 
     async def test_missing_key_skips_analysis(self) -> None:
