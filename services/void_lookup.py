@@ -246,6 +246,8 @@ _CHECK_COUNT_KEYS = {
     "проверки",
     "количество_запросов",
     "количество_проверок",
+    "кол_во_запросов",
+    "кол_во_проверок",
 }
 _DOSSIER_STRUCTURE_KEYS = {"summary", "groups", "found", "sources", "type", "records"}
 _CHECK_PHRASES = (
@@ -257,6 +259,25 @@ _CHECK_PHRASES = (
     re.compile(r"проверял\w*\s+(\d+)\s+раз", re.IGNORECASE),
     re.compile(r"(\d+)\s+раз\w*\s+проверял", re.IGNORECASE),
 )
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[\s\-]+", "_", str(key).strip().casefold())
+
+
+def _is_check_key(key: str) -> bool:
+    normalized = _norm_key(key)
+    if normalized in _CHECK_COUNT_KEYS:
+        return True
+    if any(
+        part in normalized
+        for part in ("phone", "age", "year", "date", "found", "source", "record", "passport")
+    ):
+        return False
+    return any(
+        part in normalized
+        for part in ("request", "search", "quer", "lookup", "interest", "запрос", "интерес", "искал")
+    )
 
 
 def _phrase_count(text: str) -> int | None:
@@ -307,13 +328,13 @@ def _count_in_mapping(obj: dict[str, Any], depth: int = 0) -> int | None:
     if depth > 4:
         return None
     for key, value in obj.items():
-        if str(key).casefold() not in _CHECK_COUNT_KEYS:
+        if not _is_check_key(str(key)):
             continue
         parsed = _as_count(value, depth + 1)
         if parsed is not None:
             return parsed
     for key, value in obj.items():
-        if str(key).casefold() in _CHECK_COUNT_KEYS | _DOSSIER_STRUCTURE_KEYS:
+        if _is_check_key(str(key)) or _norm_key(key) in _DOSSIER_STRUCTURE_KEYS:
             continue
         if isinstance(value, str):
             parsed = _phrase_count(value)
@@ -369,7 +390,11 @@ def _checked_times(
     return _collapse_counts(per_group)
 
 
-def _format_data(data: Any, requested_phone: str) -> str:
+def _format_data(
+    data: Any,
+    requested_phone: str,
+    payload: dict[str, Any] | None = None,
+) -> str:
     if not isinstance(data, dict) or data.get("type") != "dossier":
         return "🔎 Ничего не найдено"
 
@@ -423,6 +448,13 @@ def _format_data(data: Any, requested_phone: str) -> str:
     found_text = str(found) if isinstance(found, int) else str(len(records))
     sources_text = str(sources) if isinstance(sources, int) else str(len(groups))
     checked_times = _checked_times(data, summary, groups)
+    if checked_times is None and isinstance(payload, dict):
+        wrapper = {
+            key: value
+            for key, value in payload.items()
+            if str(key) not in {"data", "ok", "token", "error", "code"}
+        }
+        checked_times = _count_in_mapping(wrapper)
 
     esc = lambda value: html.escape(str(value), quote=False)
     lines = [
@@ -527,7 +559,11 @@ class VoidLookup:
             )
 
         logger.info("VOID API phone lookup completed (status=%s).", status)
-        return _format_data(payload.get("data"), requested_phone=api_phone)
+        return _format_data(
+            payload.get("data"),
+            requested_phone=api_phone,
+            payload=payload,
+        )
 
     async def available(self) -> bool:
         """True when the second source answers, without running a phone search."""

@@ -979,9 +979,15 @@ def build_rating(
     name_match = str(evidence.get("name_match") or "unknown")
     report_requests = evidence.get("report_requests")
     if isinstance(report_requests, int) and not isinstance(report_requests, bool):
-        score_count_text = f"{report_requests} {_plural_raz(report_requests)}"
+        score_count = report_requests
+    elif report.history_available:
+        score_count = report.stats.total
     else:
+        score_count = None
+    if score_count is None:
         score_count_text = "нет данных"
+    else:
+        score_count_text = f"{score_count} {_plural_raz(score_count)}"
     esc = lambda value: html.escape(str(value), quote=False)
 
     full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"

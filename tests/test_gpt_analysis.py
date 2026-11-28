@@ -367,6 +367,13 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         enriched = _enrich_evidence(evidence, void_text)
         result = build_rating(self._report(), enriched)
 
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 10 раз", result)
+
+    def test_president_score_stays_empty_without_void_or_city_count(self) -> None:
+        report = self._report()
+        report = report.__class__(**{**report.__dict__, "history_available": False})
+        result = build_rating(report, _evidence(report_requests=None))
+
         self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> нет данных", result)
 
     def test_unavailable_history_does_not_invent_a_score(self) -> None:
