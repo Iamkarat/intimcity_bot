@@ -79,13 +79,10 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("✍️ <b>Вывод</b>", result)
         self.assertIn("Комментарий от создателя", result)
         self.assertIn(
-            "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую</b>",
+            "<b>Даже Уолтер Уайт ослеп от чистоты этого гостя. Рекомендую 👍</b>",
             result,
         )
-        self.assertIn(
-            "Рекомендация президента: в полученных данных 10 проверок, проходок: 2; жалобы не найдены.",
-            result,
-        )
+        self.assertIn("За последние 12 месяцев есть 1 проходка", result)
         conflict = build_rating(
             self._report(),
             _evidence(
@@ -100,7 +97,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("брать можно", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
-            '<a href="https://t.me/+sKrL8ukXGHViMjQy">Соблюдаем регламент работы</a>',
+            '<a href="https://t.me/+sKrL8ukXGHViMjQy">регламент</a>',
             result,
         )
         self.assertIn("<b>Рейтинг 100%</b> 🟡", result)
@@ -114,7 +111,8 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             _evidence(serious_gemor=True, gemor_reason="Подтверждено воровство"),
         )
 
-        self.assertIn("<b>Рейтинг 20%</b> 🔴", result)
+        self.assertIn("<b>Рейтинг 0%</b> ⚫️", result)
+        self.assertIn("Президент не рекомендует данного гостя", result)
 
     def test_missing_evidence_receives_negative_points(self) -> None:
         result = build_rating(
@@ -259,7 +257,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        self.assertIn("<b>Рейтинг 85%</b> 🟡", result)
+        self.assertIn("<b>Рейтинг 95%</b> 🟡", result)
 
     def test_contacts_over_five_are_collapsed_for_display(self) -> None:
         names = [f"Имя {index}" for index in range(1, 8)]
@@ -345,6 +343,55 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             "📄",
         )
 
+
+
+    def test_phonebook_boundary_and_review_penalties(self) -> None:
+        from services.gpt_analysis import _phonebook_points, _review_is_dangerous
+
+        self.assertEqual(_phonebook_points(11), 10)
+        self.assertEqual(_phonebook_points(10), 0)
+        self.assertEqual(_phonebook_points(9), -10)
+        self.assertTrue(_review_is_dangerous("он угрожал ксивой и представился ментом"))
+        self.assertTrue(_review_is_dangerous("воровство"))
+        self.assertTrue(_review_is_dangerous("не заплатил"))
+        self.assertTrue(_review_is_dangerous("наркотики"))
+        self.assertFalse(_review_is_dangerous("гость не угрожал"))
+        self.assertFalse(_review_is_dangerous("долго рассказывал и хамил"))
+
+        harmless = self._report()
+        harmless = CheckReport(
+            check_type=harmless.check_type,
+            query=harmless.query,
+            stats=harmless.stats,
+            reviews=[ModelReview(date="01.01.2026", category="Гемор", text="долго рассказывал")],
+        )
+        harmless_result = build_rating(harmless, _evidence())
+        self.assertIn("<b>Рейтинг 95%</b> 🟡", harmless_result)
+        self.assertNotIn("рейтинг обнулён", harmless_result)
+
+    def test_score_bands_switch_comment_and_color_together(self) -> None:
+        from services.gpt_analysis import _rating_color, _verdict
+
+        bands = (
+            (40, "⚫️", "Президент не рекомендует данного гостя.", "отправить в архив"),
+            (41, "🔴", "Президент советует быть внимательнее к гостю.", "Предоплата 30%"),
+            (59, "🔴", "Президент советует быть внимательнее к гостю.", "Предоплата 30%"),
+            (60, "🟠", "Президент рекомендует гостя, но советует быть внимательнее.", "Не сводить глаз"),
+            (74, "🟠", "Президент рекомендует гостя, но советует быть внимательнее.", "в ванную ходить вместе"),
+            (75, "🟢", "Президент рекомендует гостя.", "Соблюдайте регламент работы."),
+            (84, "🟢", "Президент рекомендует гостя.", "Соблюдайте регламент работы."),
+            (85, "🟡", "Комментарий от создателя.", "регламент</a> всё равно соблюдаем"),
+            (100, "🟡", "Комментарий от создателя.", "регламент</a> всё равно соблюдаем"),
+        )
+        for score, color, comment, recommendation in bands:
+            self.assertEqual(_rating_color(score), color)
+            lines, recommendations = _verdict(score)
+            self.assertEqual(lines[0], comment)
+            self.assertIn(recommendation, recommendations)
+            if score >= 85:
+                self.assertIn("Уолтер Уайт", "\n".join(lines))
+            else:
+                self.assertNotIn("Уолтер Уайт", "\n".join(lines))
 
 if __name__ == "__main__":
     unittest.main()

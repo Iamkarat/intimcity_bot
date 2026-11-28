@@ -148,7 +148,7 @@ def _passage_periods(report: CheckReport) -> tuple[int, int]:
 
 FORUM_CHANNEL_URL = "https://t.me/+sKrL8ukXGHViMjQy"
 CREATOR_COMMENT = (
-    "Даже Уолтер Уайт ослеп от чистоты этого гостя Рекомендую"
+    "Даже Уолтер Уайт ослеп от чистоты этого гостя. Рекомендую 👍"
 )
 
 
@@ -159,7 +159,9 @@ def _rating_color(score: int) -> str:
         return "🟢"
     if score >= 60:
         return "🟠"
-    return "🔴"
+    if score >= 41:
+        return "🔴"
+    return "⚫️"
 
 
 _OLD_POSITIVE = re.compile(
@@ -515,94 +517,342 @@ def _format_contacts(names: list[str]) -> str:
     )
 
 
+
+_DANGEROUS_PATTERNS = [
+    re.compile(pattern)
+    for pattern in (
+        r"(?<![а-я])полиц\w*",
+        r"(?<![а-я])мусор\w*",
+        r"(?<![а-я])мент\w*",
+        r"(?<![а-я])орган(?!изац)\w*",
+        r"(?<![а-я])вор(?!от)\w*",
+        r"(?<![а-я])воровств\w*",
+        r"(?<![а-я])насильник\w*",
+        r"(?<![а-я])изнасило\w*",
+        r"(?<![а-я])ударил\w*",
+        r"(?<![а-я])избил\w*",
+        r"(?<![а-я])побил\w*",
+        r"(?<![а-я])безгандон\w*",
+        r"(?<![а-я])без гандон\w*",
+        r"кончил\w* без презерватив\w*",
+        r"снял\w* презерватив\w*",
+        r"(?<![а-я])дрался\b",
+        r"(?<![а-я])дрались\b",
+        r"(?<![а-я])махался\b",
+        r"(?<![а-я])махались\b",
+        r"(?<![а-я])угрожа\w*",
+        r"(?<![а-я])угроз\w*",
+        r"(?<![а-я])ксив\w*",
+        r"(?<![а-я])слив\w*",
+        r"(?<![а-я])слил\w*",
+        r"(?<![а-я])шантаж\w*",
+        r"(?<![а-я])убежал\w*",
+        r"(?<![а-я])украл\w*",
+        r"(?<![а-я])обокрал\w*",
+        r"(?<![а-я])ограбил\w*",
+        r"(?<![а-я])спиздил\w*",
+        r"(?<![а-я])касс\w*",
+        r"не\s*заплатил\w*",
+        r"не\s*оплатил\w*",
+        r"(?<![а-я])подмешал\w*",
+        r"(?<![а-я])намешал\w*",
+        r"(?<![а-я])подсыпал\w*",
+        r"(?<![а-я])умер\w*",
+        r"(?<![а-я])передоз\w*",
+        r"(?<![а-я])накротик\w*",
+        r"(?<![а-я])наркотик\w*",
+        r"(?<![а-я])алкогол\w*",
+        r"(?<![а-я])бухой\b",
+        r"(?<![а-я])бухая\b",
+        r"(?<![а-я])бухал\w*",
+        r"(?<![а-я])белк\w*",
+        r"(?<![а-я])оружи\w*",
+        r"(?<![а-я])пистолет\w*",
+        r"(?<![а-я])ствол\w*",
+        r"(?<![а-я])чурк\w*",
+        r"(?<![а-я])хач\w*",
+        r"не\s+русск\w*",
+        r"(?<![а-я])узбек\w*",
+    )
+]
+_REVIEW_NEGATION = re.compile(r"(?:^|\s)(?:не|ни)\s*$")
+
+
+def _normalize_review(text: str) -> str:
+    cleaned = text.casefold().replace("ё", "е")
+    cleaned = re.sub(r"[^a-zа-я0-9]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _review_is_dangerous(text: str) -> bool:
+    normalized = _normalize_review(text)
+    if not normalized:
+        return False
+    for pattern in _DANGEROUS_PATTERNS:
+        for match in pattern.finditer(normalized):
+            if _REVIEW_NEGATION.search(normalized[: match.start()]):
+                continue
+            return True
+    return False
+
+
+def _gemor_kind(report: CheckReport) -> tuple[str, str]:
+    texts = [review.text.strip() for review in report.reviews if review.text.strip()]
+    for text in texts:
+        if _review_is_dangerous(text):
+            quote = " ".join(text.split())
+            if len(quote) > 160:
+                quote = quote[:160] + "…"
+            return "dangerous", quote
+    if texts or report.stats.gemor:
+        return "harmless", ""
+    return "none", ""
+
+
+def _ratio_points(report: CheckReport) -> int:
+    passed = report.stats.passed
+    total = report.stats.total
+    if passed <= 0 or total <= 0:
+        return 0
+    if total / passed <= 7:
+        return 10
+    return 5
+
+
+def _phonebook_points(count: int) -> int:
+    if count > 10:
+        return 10
+    if count < 10:
+        return -10
+    return 0
+
+
+def _name_points(name_match: str, identity_conflict: bool) -> int:
+    if identity_conflict or name_match == "mismatch":
+        return -20
+    if name_match == "match":
+        return 15
+    return 0
+
+
+def _is_ozon_or_ecom(name: str) -> bool:
+    folded = name.casefold().replace("ё", "е").replace("-", " ")
+    return any(
+        marker in folded
+        for marker in ("озон", "ozon", "еком", "е ком", "ecom")
+    )
+
+
+def _bank_points(banks: list[str], excluded: list[str]) -> tuple[int, str]:
+    names = [name.strip() for name in banks + excluded if name.strip()]
+    real = [name for name in names if not _is_ozon_or_ecom(name)]
+    special = [name for name in names if _is_ozon_or_ecom(name)]
+    if real:
+        return 20, "есть банки кроме Ozon Банка и Еком Банка"
+    if special:
+        return -10, "есть только Ozon Банк или Еком Банк"
+    return 0, "банки не найдены"
+
+
+def _found_documents(documents: list[str]) -> list[str]:
+    keys = " ".join(documents).casefold()
+    found: list[str] = []
+    if "инн" in keys:
+        found.append("ИНН")
+    if "паспорт" in keys:
+        found.append("паспорт")
+    if "госуслуг" in keys:
+        found.append("Госуслуги")
+    return found
+
+
+def _nationality_points(label: str) -> int:
+    if label == "Русский":
+        return 10
+    if label == "Не русский":
+        return -10
+    return 0
+
+
+def _passage_word(count: int) -> str:
+    mod100 = count % 100
+    mod10 = count % 10
+    if 11 <= mod100 <= 14:
+        return "проходок"
+    if mod10 == 1:
+        return "проходка"
+    if 2 <= mod10 <= 4:
+        return "проходки"
+    return "проходок"
+
+
+def _calculate_score(
+    report: CheckReport,
+    *,
+    documents: list[str],
+    banks: list[str],
+    excluded: list[str],
+    phonebook_entries: int,
+    name_match: str,
+    nationality: str,
+    identity_conflict: bool,
+) -> tuple[int, dict[str, Any]]:
+    recent, _older = _passage_periods(report)
+    passage_points = 30 if recent else 0
+    ratio_points = _ratio_points(report)
+    gemor_kind, dangerous_quote = _gemor_kind(report)
+    found_docs = _found_documents(documents)
+    document_points = 20 if found_docs else -20
+    bank_points, bank_note = _bank_points(banks, excluded)
+    phonebook_points = _phonebook_points(phonebook_entries)
+    name_score = _name_points(name_match, identity_conflict)
+    nation_points = _nationality_points(nationality)
+    raw = (
+        passage_points
+        + ratio_points
+        + document_points
+        + bank_points
+        + phonebook_points
+        + name_score
+        + nation_points
+    )
+    if gemor_kind == "harmless":
+        raw -= 20
+    score = 0 if gemor_kind == "dangerous" else min(100, max(0, raw))
+    return score, {
+        "recent": recent,
+        "ratio": ratio_points,
+        "gemor": gemor_kind,
+        "dangerous_quote": dangerous_quote,
+        "found_docs": found_docs,
+        "bank_note": bank_note,
+        "phonebook": phonebook_entries,
+        "name_points": name_score,
+        "nationality": nationality,
+    }
+
+
+def _analysis_text(
+    details: dict[str, Any],
+    identity_conflict: bool,
+) -> str:
+    recent = int(details["recent"])
+    if recent:
+        opening = (
+            f"За последние 12 месяцев есть {recent} {_passage_word(recent)}"
+        )
+    else:
+        opening = "За последние 12 месяцев проходок нет"
+    if details["ratio"] == 10:
+        opening += ", соотношение 1 проходка к 7 проверкам или меньше"
+    elif details["ratio"] == 5:
+        opening += ", соотношение 1 проходка к 8 проверкам или больше"
+
+    if details["gemor"] == "dangerous":
+        gemor_line = (
+            f"В отзыве сообщается: «{details['dangerous_quote']}». "
+            "Из-за этого отзыва рейтинг обнулён"
+        )
+    elif details["gemor"] == "harmless":
+        gemor_line = "Есть гемор, в комментарии нет слов из опасного списка"
+    else:
+        gemor_line = "Записей в геморах нет"
+
+    nationality = str(details["nationality"])
+    if nationality == "Русский":
+        nation_bit = "гость русский"
+    elif nationality == "Не русский":
+        nation_bit = "гость не русский"
+    else:
+        nation_bit = ""
+    found_docs = details["found_docs"]
+    doc_bit = (
+        "есть " + ", ".join(found_docs)
+        if found_docs
+        else "нет ИНН, паспорта и Госуслуг"
+    )
+    phonebook = int(details["phonebook"])
+    if phonebook > 10:
+        phone_bit = f"в телефонной книге больше 10 записей ({phonebook})"
+    elif phonebook < 10:
+        phone_bit = f"в телефонной книге {phonebook} записей, это меньше 10"
+    else:
+        phone_bit = "в телефонной книге ровно 10 записей"
+    if details["name_points"] > 0:
+        name_bit = "имя совпадает в банках и телефонной книге"
+    elif details["name_points"] < 0:
+        name_bit = "имя в телефонной книге и банках не совпадает"
+    else:
+        name_bit = ""
+    tail = [
+        bit
+        for bit in (
+            nation_bit,
+            doc_bit,
+            str(details["bank_note"]),
+            phone_bit,
+            name_bit,
+        )
+        if bit
+    ]
+    sentences = [opening + ".", gemor_line + "."]
+    if tail:
+        joined = ", ".join(tail)
+        sentences.append(joined[0].upper() + joined[1:] + ".")
+    if identity_conflict:
+        sentences.append("В записях разные ФИО, личность нужно сверять.")
+    return " ".join(sentences)
+
+
+def _verdict(score: int) -> tuple[list[str], str]:
+    link = html.escape(FORUM_CHANNEL_URL, quote=True)
+    if score >= 85:
+        return (
+            [
+                "Комментарий от создателя.",
+                f"<b>{html.escape(CREATOR_COMMENT)}</b>",
+            ],
+            "Гость хоть и хороший, но "
+            f'<a href="{link}">регламент</a> всё равно соблюдаем.',
+        )
+    if score >= 75:
+        return (
+            ["Президент рекомендует гостя."],
+            f'<a href="{link}">Соблюдайте регламент работы.</a>',
+        )
+    if score >= 60:
+        return (
+            ["Президент рекомендует гостя, но советует быть внимательнее."],
+            "Не сводить глаз, кроме туалета, в ванную ходить вместе.",
+        )
+    if score >= 41:
+        return (
+            ["Президент советует быть внимательнее к гостю."],
+            "Предоплата 30%, можно попросить кружок и оценить по нему.",
+        )
+    return (
+        ["Президент не рекомендует данного гостя."],
+        "Просить актуальный номер, а если его нет, отправить в архив.",
+    )
+
+
 def build_rating(
     report: CheckReport,
     evidence: dict[str, Any],
     custom_emoji_ids: dict[str, str] | None = None,
 ) -> str:
-    recent, older = _passage_periods(report)
-    criteria: list[Criterion] = [
-        Criterion(
-            "Проходки за 12 месяцев",
-            30 if recent else 0,
-            f"найдено: {recent}",
-        ),
-        Criterion(
-            "Проходки за предыдущие 2 года",
-            15 if older else 0,
-            f"найдено: {older}",
-        ),
-    ]
-
-    serious = bool(evidence.get("serious_gemor")) and bool(report.reviews)
-    criteria.append(
-        Criterion(
-            "Геморы",
-            -100 if serious else 0,
-            str(evidence.get("gemor_reason") or "серьёзные риски не найдены"),
-        )
-    )
-
-    if report.stats.passed > 0:
-        ratio_points = 10 if report.stats.total <= 7 else 5
-        ratio_reason = f"{report.stats.passed} проходок, {report.stats.total} проверок"
-    else:
-        ratio_points = 0
-        ratio_reason = "проходок нет"
-    criteria.append(Criterion("Соотношение проходок и проверок", ratio_points, ratio_reason))
-
     documents = [str(value) for value in evidence.get("documents_found") or []]
-    criteria.append(
-        Criterion(
-            "Документы",
-            20 if documents else -20,
-            ", ".join(documents) if documents else "не найдены",
-        )
-    )
-
     banks = [str(value) for value in evidence.get("qualifying_banks") or []]
     excluded = [str(value) for value in evidence.get("excluded_banks") or []]
-    bank_reason = ", ".join(banks)
-    if not bank_reason:
-        bank_reason = (
-            f"только исключённые: {', '.join(excluded)}"
-            if excluded
-            else "не найдены"
-        )
-    criteria.append(Criterion("Банки", 20 if banks else -20, bank_reason))
-
     phonebook_entries = max(0, int(evidence.get("phonebook_entries") or 0))
-    criteria.append(
-        Criterion(
-            "Телефонная книга",
-            10 if phonebook_entries > 10 else -10,
-            f"{phonebook_entries} уникальных записей",
-        )
-    )
-
     name_match = str(evidence.get("name_match") or "unknown")
-    criteria.append(
-        Criterion(
-            "Совпадение имени",
-            15 if name_match == "match" else -15,
-            str(evidence.get("name_reason") or "недостаточно данных"),
-        )
-    )
-
     report_requests = evidence.get("report_requests")
     if isinstance(report_requests, int) and not isinstance(report_requests, bool):
-        request_points = 5 if report_requests < 15 else (-5 if report_requests > 15 else 0)
         score_count_text = f"{report_requests} {_plural_raz(report_requests)}"
     else:
-        request_points = 0
         score_count_text = "нет данных"
     if not report.history_available:
         score_count_text = "?"
-        request_points = 0
-    criteria.append(Criterion("Количество запросов", request_points, score_count_text))
-
-    raw_score = sum(item.points for item in criteria)
-    score = min(100, max(0, raw_score))
     esc = lambda value: html.escape(str(value), quote=False)
 
     full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"
@@ -640,7 +890,18 @@ def build_rating(
         )
     else:
         who_is_this = "Кто это ?"
-    bad_review = _has_bad_review(report, evidence)
+    identity_conflict = bool(evidence.get("identity_conflict"))
+    score, rating_details = _calculate_score(
+        report,
+        documents=documents,
+        banks=banks,
+        excluded=excluded,
+        phonebook_entries=phonebook_entries,
+        name_match=name_match,
+        nationality=nationality,
+        identity_conflict=identity_conflict,
+    )
+    analysis = _analysis_text(rating_details, identity_conflict)
 
     nationality_mark = (
         "✅" if nationality == "Русский"
@@ -672,35 +933,35 @@ def build_rating(
         "",
         f"<b>Пробивался PRESIDENT SCORE :</b> {esc(score_count_text)}",
     ]
-    recommendation = _factual_recommendation(report, evidence)
     conclusion: list[str] = [
         "",
         f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",
     ]
-    if not bad_review:
+    if not report.history_available:
         conclusion.extend(
             [
-                "Комментарий от создателя",
-                f"<b>{esc(CREATOR_COMMENT)}</b>",
+                "",
+                "<i>История проверки недоступна, итоговый балл не выставлен.</i>",
+                "",
+                "<b>Рейтинг не рассчитан.</b>",
+                who_is_this,
             ]
         )
-    conclusion.extend(
-        [
-            "",
-            f"<i>{esc(recommendation)}</i>",
-            "",
-            "<b>Рекомендации</b>",
-            f'<a href="{html.escape(FORUM_CHANNEL_URL, quote=True)}">'
-            "Соблюдаем регламент работы</a>",
-            "",
-            (
-                "<b>Рейтинг не рассчитан.</b>"
-                if not report.history_available
-                else f"<b>Рейтинг {score}%</b> {_rating_color(score)}"
-            ),
-            who_is_this,
-        ]
-    )
+    else:
+        comment, recommendations = _verdict(score)
+        conclusion.extend(comment)
+        conclusion.extend(
+            [
+                "",
+                f"<i>{esc(analysis)}</i>",
+                "",
+                "<b>Рекомендации</b>",
+                recommendations,
+                "",
+                f"<b>Рейтинг {score}%</b> {_rating_color(score)}",
+                who_is_this,
+            ]
+        )
     lines.extend(conclusion)
     return "\n".join(lines)
 
