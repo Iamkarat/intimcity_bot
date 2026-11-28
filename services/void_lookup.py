@@ -207,6 +207,34 @@ def _format_object_fields(obj: dict[str, Any], prefix: str = "• ") -> list[str
     return lines
 
 
+
+_CHECK_COUNT_KEYS = {
+    "requests",
+    "request_count",
+    "searches",
+    "search_count",
+    "queries",
+    "query_count",
+    "checks",
+    "check_count",
+    "интересовались",
+    "запросов",
+    "запросы",
+}
+
+
+def _checked_times(data: dict[str, Any], summary: dict[str, Any]) -> int | None:
+    """How many times this phone was checked in the second source."""
+    for source in (data, summary):
+        for key, value in source.items():
+            if str(key).casefold() not in _CHECK_COUNT_KEYS:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                continue
+            return value
+    return None
+
+
 def _format_data(data: Any, requested_phone: str) -> str:
     if not isinstance(data, dict) or data.get("type") != "dossier":
         return "🔎 Ничего не найдено"
@@ -260,6 +288,7 @@ def _format_data(data: Any, requested_phone: str) -> str:
     sources = data.get("sources")
     found_text = str(found) if isinstance(found, int) else str(len(records))
     sources_text = str(sources) if isinstance(sources, int) else str(len(groups))
+    checked_times = _checked_times(data, summary)
 
     esc = lambda value: html.escape(str(value), quote=False)
     lines = [
@@ -291,6 +320,8 @@ def _format_data(data: Any, requested_phone: str) -> str:
         "",
         f"📊 <b>Найдено:</b> {esc(found_text)} записей из {esc(sources_text)} источников",
     ])
+    if checked_times is not None:
+        lines.append(f"▸ <b>Интересовались:</b> {checked_times}")
     lines.extend(["", "📋 <b>Полные данные</b>"])
     if summary:
         lines.extend(["", "<b>Сводка</b>"])

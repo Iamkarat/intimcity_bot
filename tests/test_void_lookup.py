@@ -99,6 +99,7 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
                         "groups": groups,
                         "found": 13,
                         "sources": 7,
+                        "requests": 4,
                     },
                 },
             )
@@ -115,6 +116,7 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Подпись 0-0", result)
         self.assertIn("🛂 <b>Паспорт:</b> 4510 123456", result)
         self.assertIn("📊 <b>Найдено:</b> 13 записей из 7 источников", result)
+        self.assertIn("▸ <b>Интересовались:</b> 4", result)
         self.assertIn("🗂 <b>Источник 7: Телефонная книга 6</b>", result)
         self.assertIn("Подпись 6-0", result)
         self.assertNotIn("{", result)

@@ -312,11 +312,27 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Страна:</b> Россия", result)
         self.assertIn("Обухов Владимир Александрович, Владимир Обухов", result)
 
+
+    def test_president_score_count_comes_from_void_checks(self) -> None:
+        from services.gpt_analysis import _enrich_evidence
+
+        evidence = _evidence(report_requests=99)
+        void_text = (
+            "📊 <b>Найдено:</b> 13 записей из 7 источников\n"
+            "▸ <b>Интересовались:</b> 5"
+        )
+        enriched = _enrich_evidence(evidence, void_text)
+        result = build_rating(self._report(), enriched)
+
+        self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 5 раз", result)
+        self.assertNotIn("VOID", result)
+        self.assertNotIn("void", result)
+
     def test_unavailable_history_does_not_invent_a_score(self) -> None:
         report = self._report()
         report = report.__class__(**{**report.__dict__, "history_available": False})
         result = build_rating(report, _evidence(report_requests=0))
-        self.assertIn("Пробивался PRESIDENT SCORE :</b> ?", result)
+        self.assertIn("Пробивался PRESIDENT SCORE :</b> 0 раз", result)
         self.assertIn("Рейтинг не рассчитан.", result)
         self.assertNotIn("Рейтинг ", result.replace("Рейтинг не рассчитан.", ""))
         self.assertNotIn("Первоход", result)

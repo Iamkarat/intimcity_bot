@@ -37,8 +37,8 @@ excluded_banks — отдельно Ozon Банк и Еком Банк.
 4. phonebook_entries — количество уникальных подписей телефонных книг.
 5. name_match — match, если имя/фамилия в банках и телефонных книгах явно относятся
 к одному человеку; mismatch при явном противоречии; unknown при нехватке данных.
-6. report_requests — значение «интересовались», «запросов» или аналогичный счётчик.
-Не используй поле found и количество найденных записей вместо количества запросов.
+6. report_requests — только число у поля «Интересовались»: сколько раз номер
+проверяли во втором источнике. Не бери «Найдено», число записей и число источников.
 7. full_name, age, country — основные данные человека.
 bank_identity — имя владельца, указанное именно в банковских данных.
 phonebook_names — все уникальные подписи из телефонных книг.
@@ -488,7 +488,18 @@ def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]
         enriched["phonebook_names"] = list(dict.fromkeys(names))
     if not str(enriched.get("telegram_url") or "").strip():
         enriched["telegram_url"] = _fallback_telegram(void_text) or ""
+    checked_times = _checked_times_from_text(void_text)
+    if checked_times is not None:
+        enriched["report_requests"] = checked_times
     return enriched
+
+
+def _checked_times_from_text(void_text: str) -> int | None:
+    for value in _report_field_values(void_text, "Интересовались"):
+        match = re.search(r"\d+", value)
+        if match:
+            return int(match.group())
+    return None
 
 
 def _contact_word(count: int) -> str:
@@ -892,8 +903,6 @@ def build_rating(
         score_count_text = f"{report_requests} {_plural_raz(report_requests)}"
     else:
         score_count_text = "нет данных"
-    if not report.history_available:
-        score_count_text = "?"
     esc = lambda value: html.escape(str(value), quote=False)
 
     full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"
