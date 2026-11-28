@@ -165,6 +165,130 @@ class TestAccessRepository(unittest.TestCase):
         pending = self.repository.pending_sync_users()
         self.assertEqual([user.telegram_id for user in pending], [1001])
 
+    def test_tariffs_bind_to_one_id_and_do_not_reset_old_access(self) -> None:
+        self._prepare_user(7101, "+79990007101")
+        self._prepare_user(7102, "+79990007102")
+        self.repository.set_role(7101, "model")
+        self.repository.set_role(7102, "agency")
+        self.assertTrue(
+            self.repository.add_key(
+                "OLD-50",
+                created_by=1,
+                assigned_to=7101,
+                amount=50,
+                duration_days=30,
+                quota=300,
+            )
+        )
+        self.assertTrue(self.repository.activate_key(7101, "OLD-50").ok)
+        old = self.repository.get_user(7101)
+        self.assertEqual(old.quota_remaining, 300)
+        self.assertEqual(old.revenue, 50)
+        self.assertTrue(old.access_until)
+        self.assertEqual(old.plan, "")
+
+        self.assertTrue(
+            self.repository.add_key(
+                "PROMO-ONCE",
+                created_by=1,
+                assigned_to=7102,
+                amount=0,
+                duration_days=0,
+                quota=25,
+                plan="PROMO",
+            )
+        )
+        promo = self.repository.activate_key(7102, "PROMO-ONCE")
+        self.assertTrue(promo.ok)
+        self.assertEqual(promo.quota, 25)
+        self.assertIsNone(self.repository.get_user(7102).access_until)
+        self.assertFalse(self.repository.promo_allowed(7102))
+        self.repository.add_key(
+            "PROMO-AGAIN",
+            created_by=1,
+            assigned_to=7102,
+            duration_days=0,
+            quota=25,
+            amount=0,
+            plan="PROMO",
+        )
+        self.assertFalse(self.repository.activate_key(7102, "PROMO-AGAIN").ok)
+        self.assertEqual(self.repository.get_user(7101).quota_remaining, 300)
+        self.assertEqual(self.repository.get_user(7101).revenue, 50)
+
+    def test_business_pool_is_shared_and_capped(self) -> None:
+        self._prepare_user(7200, "+79990007200")
+        self.repository.set_role(7200, "agency")
+        self.repository.add_key(
+            "BIZ-OWNER",
+            created_by=1,
+            assigned_to=7200,
+            amount=0,
+            duration_days=0,
+            quota=2000,
+            plan="BUSINESS",
+        )
+        self.assertTrue(self.repository.activate_key(7200, "BIZ-OWNER").ok)
+
+        self._prepare_user(7299, "+79990007299")
+        self.repository.set_role(7299, "model")
+        self.repository.add_key(
+            "BIZ-MODEL",
+            created_by=1,
+            assigned_to=7299,
+            amount=0,
+            duration_days=0,
+            quota=2000,
+            plan="BUSINESS",
+        )
+        denied = self.repository.activate_key(7299, "BIZ-MODEL")
+        self.assertFalse(denied.ok)
+        self.assertIn("агент", denied.message)
+
+        for offset in range(1, 11):
+            member_id = 7200 + offset
+            self._prepare_user(member_id, f"+79990007{member_id}")
+            self.repository.set_role(member_id, "agency")
+            self.repository.add_key(
+                f"SEAT-{offset}",
+                created_by=1,
+                assigned_to=member_id,
+                amount=0,
+                duration_days=0,
+                quota=0,
+                plan="BUSINESS",
+                pool_owner=7200,
+            )
+            result = self.repository.activate_key(member_id, f"SEAT-{offset}")
+            if offset < 10:
+                self.assertTrue(result.ok, result.message)
+            else:
+                self.assertFalse(result.ok)
+
+        self.assertTrue(self.repository.consume_request(7201))
+        self.assertEqual(self.repository.get_user(7200).quota_remaining, 1999)
+        self.assertEqual(self.repository.billing_account(7201).telegram_id, 7200)
+        self.assertEqual(self.repository.get_user(7201).quota_used, 0)
+        self.assertEqual(self.repository.business_member_count(7200), 10)
+
+    def test_has_request_does_not_spend_a_check(self) -> None:
+        self._prepare_user(7301, "+79990007301")
+        self.repository.set_role(7301, "model")
+        self.repository.add_key(
+            "LITE-ONE",
+            created_by=1,
+            assigned_to=7301,
+            amount=0,
+            duration_days=0,
+            quota=150,
+            plan="LITE",
+        )
+        self.repository.activate_key(7301, "LITE-ONE")
+        self.assertTrue(self.repository.has_request(7301))
+        self.assertEqual(self.repository.get_user(7301).quota_remaining, 150)
+        self.assertTrue(self.repository.consume_request(7301))
+        self.assertEqual(self.repository.get_user(7301).quota_remaining, 149)
+
 
 
 if __name__ == "__main__":

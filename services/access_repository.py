@@ -38,6 +38,9 @@ class UserAccess:
     revenue: float
     video_note_file_id: str = ""
     application_anchors: str = ""
+    plan: str = ""
+    billing_owner_id: int | None = None
+    promo_used: bool = False
 
     @property
     def quota_remaining(self) -> int | None:
@@ -49,7 +52,13 @@ class UserAccess:
     def is_active(self) -> bool:
         if self.status == "legacy":
             return True
-        if self.status != "paid" or not self.access_until:
+        if self.status != "paid":
+            return False
+        if self.billing_owner_id:
+            return True
+        if self.plan and not self.access_until:
+            return self.quota_used < self.quota_total
+        if not self.access_until:
             return False
         try:
             expires = datetime.fromisoformat(self.access_until)
@@ -78,6 +87,8 @@ class ActivationResult:
     message: str
     access_until: str | None = None
     quota: int = 0
+    plan: str = ""
+    shared: bool = False
 
 
 class AccessRepository:
@@ -114,6 +125,9 @@ class AccessRepository:
                 quota_total INTEGER NOT NULL DEFAULT 0,
                 quota_used INTEGER NOT NULL DEFAULT 0,
                 revenue REAL NOT NULL DEFAULT 0,
+                plan TEXT NOT NULL DEFAULT '',
+                billing_owner_id INTEGER,
+                promo_used INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone
@@ -129,7 +143,9 @@ class AccessRepository:
                 created_at TEXT NOT NULL,
                 assigned_to INTEGER,
                 used_by INTEGER,
-                used_at TEXT
+                used_at TEXT,
+                plan TEXT NOT NULL DEFAULT '',
+                pool_owner INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS crm_outbox (
@@ -163,6 +179,12 @@ class AccessRepository:
         }
         if "assigned_to" not in key_columns:
             self._db.execute("ALTER TABLE access_keys ADD COLUMN assigned_to INTEGER")
+        if "plan" not in key_columns:
+            self._db.execute(
+                "ALTER TABLE access_keys ADD COLUMN plan TEXT NOT NULL DEFAULT ''"
+            )
+        if "pool_owner" not in key_columns:
+            self._db.execute("ALTER TABLE access_keys ADD COLUMN pool_owner INTEGER")
         user_columns = {
             str(row["name"])
             for row in self._db.execute("PRAGMA table_info(users)").fetchall()
@@ -174,6 +196,16 @@ class AccessRepository:
         if "application_anchors" not in user_columns:
             self._db.execute(
                 "ALTER TABLE users ADD COLUMN application_anchors TEXT NOT NULL DEFAULT ''"
+            )
+        if "plan" not in user_columns:
+            self._db.execute(
+                "ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT ''"
+            )
+        if "billing_owner_id" not in user_columns:
+            self._db.execute("ALTER TABLE users ADD COLUMN billing_owner_id INTEGER")
+        if "promo_used" not in user_columns:
+            self._db.execute(
+                "ALTER TABLE users ADD COLUMN promo_used INTEGER NOT NULL DEFAULT 0"
             )
 
     def queue_sheet_refresh(self) -> None:
@@ -228,6 +260,11 @@ class AccessRepository:
             revenue=float(row["revenue"]),
             video_note_file_id=str(row["video_note_file_id"] or ""),
             application_anchors=str(row["application_anchors"] or ""),
+            plan=str(row["plan"] or ""),
+            billing_owner_id=(
+                int(row["billing_owner_id"]) if row["billing_owner_id"] else None
+            ),
+            promo_used=bool(row["promo_used"]),
         )
 
     def set_membership_verified(self, telegram_id: int, verified: bool = True) -> None:
@@ -309,6 +346,34 @@ class AccessRepository:
         )
         self._queue_sync(telegram_id)
 
+    def promo_allowed(self, telegram_id: int) -> bool:
+        user = self.get_user(telegram_id)
+        if user is None:
+            return False
+        if user.promo_used or user.plan:
+            return False
+        return user.status not in {"paid", "legacy", "revoked"}
+
+    def billing_account(self, telegram_id: int) -> UserAccess | None:
+        user = self.get_user(telegram_id)
+        if user is None:
+            return None
+        if user.billing_owner_id:
+            owner = self.get_user(user.billing_owner_id)
+            if owner is not None:
+                return owner
+        return user
+
+    def business_member_count(self, owner_id: int) -> int:
+        row = self._db.execute(
+            """
+            SELECT COUNT(*) AS total FROM users
+            WHERE telegram_id=? OR billing_owner_id=?
+            """,
+            (owner_id, owner_id),
+        ).fetchone()
+        return int(row["total"]) if row is not None else 0
+
     def add_key(
         self,
         raw_key: str,
@@ -318,21 +383,29 @@ class AccessRepository:
         amount: float = 50,
         duration_days: int = 30,
         quota: int = 300,
+        plan: str = "",
+        pool_owner: int | None = None,
     ) -> bool:
+        plan = plan.strip().upper()
+        if plan and plan not in {"PROMO", "LITE", "PRO", "BUSINESS"}:
+            return False
+        open_ended = bool(plan) and duration_days == 0
         if (
             not raw_key.strip()
-            or duration_days <= 0
-            or quota <= 0
             or amount < 0
+            or (duration_days <= 0 and not open_ended)
+            or (quota <= 0 and pool_owner is None)
+            or quota < 0
             or (assigned_to is not None and assigned_to <= 0)
+            or (pool_owner is not None and (plan != "BUSINESS" or pool_owner <= 0))
         ):
             return False
         cursor = self._db.execute(
             """
             INSERT OR IGNORE INTO access_keys(
                 key_hash, kind, duration_days, quota, amount, created_by,
-                created_at, assigned_to
-            ) VALUES (?, 'paid', ?, ?, ?, ?, ?, ?)
+                created_at, assigned_to, plan, pool_owner
+            ) VALUES (?, 'paid', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 _key_hash(raw_key),
@@ -342,6 +415,8 @@ class AccessRepository:
                 created_by,
                 _iso(),
                 assigned_to,
+                plan,
+                pool_owner,
             ),
         )
         return cursor.rowcount == 1
@@ -381,26 +456,93 @@ class AccessRepository:
             if row["used_by"] is not None:
                 self._db.execute("ROLLBACK")
                 return ActivationResult(False, "Этот ключ уже использован.")
-            expires = _now() + timedelta(days=int(row["duration_days"]))
+            plan = str(row["plan"] or "")
+            pool_owner = int(row["pool_owner"]) if row["pool_owner"] else None
+            if plan == "BUSINESS" and user.role != "agency":
+                self._db.execute("ROLLBACK")
+                return ActivationResult(
+                    False,
+                    "Тариф BUSINESS доступен только агентствам.",
+                )
+            if plan == "PROMO" and not self.promo_allowed(telegram_id):
+                self._db.execute("ROLLBACK")
+                return ActivationResult(
+                    False,
+                    "PROMO можно активировать один раз и только новому пользователю.",
+                )
             now = _iso()
-            self._db.execute(
-                "UPDATE access_keys SET used_by=?, used_at=? WHERE key_hash=?",
-                (telegram_id, now, key_hash),
+            duration_days = int(row["duration_days"])
+            access_until = (
+                _iso(_now() + timedelta(days=duration_days))
+                if duration_days > 0
+                else None
             )
-            self._db.execute(
-                """
-                UPDATE users SET status='paid', access_until=?,
-                    quota_total=?, quota_used=0, revenue=revenue+?, updated_at=?
-                WHERE telegram_id=?
-                """,
-                (
-                    _iso(expires),
-                    int(row["quota"]),
-                    float(row["amount"]),
-                    now,
-                    telegram_id,
-                ),
-            )
+            shared = False
+            granted_quota = int(row["quota"])
+            if pool_owner is not None:
+                owner = self.get_user(pool_owner)
+                if (
+                    owner is None
+                    or owner.plan != "BUSINESS"
+                    or owner.status != "paid"
+                    or owner.billing_owner_id
+                ):
+                    self._db.execute("ROLLBACK")
+                    return ActivationResult(
+                        False,
+                        "Основной аккаунт BUSINESS не найден.",
+                    )
+                if pool_owner == telegram_id:
+                    self._db.execute("ROLLBACK")
+                    return ActivationResult(
+                        False,
+                        "Этот ключ подключает дополнительный аккаунт, не основной.",
+                    )
+                already_linked = user.billing_owner_id == pool_owner
+                if not already_linked and self.business_member_count(pool_owner) >= 10:
+                    self._db.execute("ROLLBACK")
+                    return ActivationResult(
+                        False,
+                        "В тарифе BUSINESS уже 10 аккаунтов.",
+                    )
+                shared = True
+                granted_quota = owner.quota_total
+                self._db.execute(
+                    "UPDATE access_keys SET used_by=?, used_at=? WHERE key_hash=?",
+                    (telegram_id, now, key_hash),
+                )
+                self._db.execute(
+                    """
+                    UPDATE users SET status='paid', access_until=NULL, plan='BUSINESS',
+                        billing_owner_id=?, quota_total=0, quota_used=0, updated_at=?
+                    WHERE telegram_id=?
+                    """,
+                    (pool_owner, now, telegram_id),
+                )
+            else:
+                self._db.execute(
+                    "UPDATE access_keys SET used_by=?, used_at=? WHERE key_hash=?",
+                    (telegram_id, now, key_hash),
+                )
+                self._db.execute(
+                    """
+                    UPDATE users SET status='paid', access_until=?,
+                        quota_total=?, quota_used=0, revenue=revenue+?,
+                        plan=?, billing_owner_id=NULL,
+                        promo_used=CASE WHEN ? = 'PROMO' THEN 1 ELSE promo_used END,
+                        updated_at=?
+                    WHERE telegram_id=?
+                    """,
+                    (
+                        access_until,
+                        granted_quota,
+                        float(row["amount"]),
+                        plan,
+                        plan,
+                        now,
+                        telegram_id,
+                    ),
+                )
             self._db.execute("COMMIT")
         except Exception:
             self._db.execute("ROLLBACK")
@@ -409,18 +551,29 @@ class AccessRepository:
         return ActivationResult(
             True,
             "Ключ активирован.",
-            access_until=_iso(expires),
-            quota=int(row["quota"]),
+            access_until=access_until,
+            quota=granted_quota,
+            plan=plan,
+            shared=shared,
         )
 
-    def consume_request(self, telegram_id: int) -> bool:
-        user = self.get_user(telegram_id)
-        if user is None or not user.is_active:
+    def has_request(self, telegram_id: int) -> bool:
+        account = self.billing_account(telegram_id)
+        if account is None or not account.is_active:
             return False
-        if user.status == "legacy":
+        if account.quota_remaining is None:
+            return True
+        return account.quota_remaining > 0
+
+    def consume_request(self, telegram_id: int) -> bool:
+        account = self.billing_account(telegram_id)
+        if account is None or not account.is_active:
+            return False
+        payer_id = account.telegram_id
+        if account.status == "legacy":
             self._db.execute(
                 "UPDATE users SET quota_used=quota_used+1, updated_at=? WHERE telegram_id=?",
-                (_iso(), telegram_id),
+                (_iso(), payer_id),
             )
         else:
             cursor = self._db.execute(
@@ -428,11 +581,11 @@ class AccessRepository:
                 UPDATE users SET quota_used=quota_used+1, updated_at=?
                 WHERE telegram_id=? AND quota_used < quota_total
                 """,
-                (_iso(), telegram_id),
+                (_iso(), payer_id),
             )
             if cursor.rowcount != 1:
                 return False
-        self._queue_sync(telegram_id)
+        self._queue_sync(payer_id)
         return True
 
     def revoke(self, telegram_id: int) -> bool:

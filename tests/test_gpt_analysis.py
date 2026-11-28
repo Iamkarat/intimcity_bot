@@ -107,8 +107,18 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             result,
         )
         self.assertIn("<b>Рейтинг 100%</b> 🟡", result)
-        self.assertIn("Кто это ?", result)
         requester.assert_awaited_once_with("IntimCity", "VOID")
+
+    def test_lite_report_hides_rating_and_recommendation(self) -> None:
+        card = build_rating(self._report(), _evidence(), show_verdict=False)
+
+        self.assertIn("<b>ФИО:</b> Обухов Владимир Александрович", card)
+        self.assertIn("<b>Банк:</b>", card)
+        self.assertIn("Пробивался PRESIDENT SCORE", card)
+        self.assertIn("Кто это ?", card)
+        self.assertNotIn("Рекомендации", card)
+        self.assertNotIn("Рейтинг", card)
+        self.assertNotIn("Президент рекомендует", card)
 
     def test_serious_gemor_reduces_rating_to_zero(self) -> None:
         report = self._report(serious_review=True)

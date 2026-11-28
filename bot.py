@@ -38,14 +38,23 @@ from keyboards import (
     confirm_status_keyboard,
     contact_keyboard,
     intro_keyboard,
+    TARIFF_QUOTAS,
+    TARIFF_TITLES,
+    admin_link_keyboard,
     main_menu_keyboard,
-    payment_keyboard,
     premium_amount_keyboard,
     result_keyboard,
     role_keyboard,
     support_link_keyboard,
+    tariff_keyboard,
+    tariff_offer_text,
 )
-from services.access_repository import AccessRepository, UserAccess, WaitingItem
+from services.access_repository import (
+    AccessRepository,
+    ActivationResult,
+    UserAccess,
+    WaitingItem,
+)
 from services.intimcity import (
     MAX_COMMENT_LENGTH,
     CheckType,
@@ -107,22 +116,12 @@ CONTACT_TEXT = (
     "Нажмите кнопку ниже, чтобы поделиться своим номером телефона."
 )
 
-PAYMENT_TEXT = (
-    "Контакт подтверждён.\n\n"
-    "Доступ на 30 дней включает 300 запросов и стоит $50.\n"
-    "Напишите администратору, оплатите доступ и получите одноразовый ключ."
-)
-
 MODEL_VIDEO_TEXT = (
     "Запишите короткий видеокружок, чтобы подтвердить, что заявка ваша. "
     "Покажите лицо целиком при хорошем освещении и отправьте кружок сюда."
 )
 
-MODEL_PAYMENT_TEXT = (
-    "Заявка с видеокружком отправлена на проверку. "
-    "Доступ на 30 дней и 300 запросов стоит $50. "
-    "После оплаты администратор пришлёт ключ."
-)
+MODEL_PAYMENT_TEXT = "Заявка с видеокружком отправлена на проверку."
 
 MAX_ACTIVE_CONTEXTS = 50
 
@@ -498,26 +497,76 @@ def format_money(amount: float) -> str:
     return f"-{body} $" if negative else f"{body} $"
 
 
+def format_tariff_block(
+    access: UserAccess | None,
+    *,
+    unlimited: bool = False,
+    remaining: int | None = None,
+) -> str:
+    """Tariff and remaining requests. Old access keeps its own quota."""
+    if access is None or (unlimited and not access.plan):
+        if unlimited:
+            return "Тариф: без лимита\nОсталось запросов: без лимита"
+        return "Тариф: нет\nОсталось запросов: 0"
+    if access.plan in TARIFF_TITLES:
+        title = TARIFF_TITLES[access.plan]
+        left = access.quota_remaining if remaining is None else remaining
+        return f"Тариф: {title}\nОсталось запросов: {left} из {access.quota_total}"
+    if access.quota_remaining is None:
+        return "Тариф: без лимита\nОсталось запросов: без лимита"
+    left = access.quota_remaining if remaining is None else remaining
+    return (
+        "Тариф: действующий доступ\n"
+        f"Осталось запросов: {left} из {access.quota_total}"
+    )
+
+
 def format_subscription_status(
     access: UserAccess | None,
     *,
     unlimited: bool = False,
 ) -> str:
-    if access is None:
-        balance = 0.0
-        remaining = "без лимита" if unlimited else "0"
-    else:
-        balance = access.revenue
-        remaining = (
-            "без лимита"
-            if access.quota_remaining is None
-            else str(access.quota_remaining)
-        )
+    balance = 0.0 if access is None else access.revenue
     return (
         "💳 Статус подписки\n"
         "\n"
-        f"Баланс: {format_money(balance)}\n"
-        f"Осталось запросов: {remaining}"
+        f"{format_tariff_block(access, unlimited=unlimited)}\n"
+        f"Баланс: {format_money(balance)}"
+    )
+
+
+def _activation_notice(result: ActivationResult) -> str:
+    title = TARIFF_TITLES.get(result.plan)
+    if title and result.shared:
+        return f"Ключ активирован: {title}. Общий лимит {result.quota} запросов."
+    if title:
+        return f"Ключ активирован: {title}, {result.quota} запросов."
+    return f"Ключ активирован: 30 дней, {result.quota} запросов."
+
+
+def _menu_access(
+    access_repository: AccessRepository,
+    user_id: int,
+) -> UserAccess | None:
+    shown = access_repository.billing_account(user_id)
+    if shown is None:
+        return None
+    if shown.plan or shown.status in {"paid", "legacy"} or shown.billing_owner_id:
+        return shown
+    return None
+
+
+async def _answer_tariff_required(
+    message: Message,
+    access_repository: AccessRepository,
+    settings: Settings,
+    user_id: int,
+) -> None:
+    access = access_repository.get_user(user_id)
+    role = "agency" if access is not None and access.role == "agency" else "model"
+    await message.answer(
+        "Доступ закончился или исчерпан лимит запросов. Выберите тариф.",
+        reply_markup=tariff_keyboard(role, user_id, settings.admin_contact_url),
     )
 
 
@@ -897,11 +946,15 @@ async def _send_welcome(
     settings: Settings,
     *,
     waiting_count: int = 0,
+    access: UserAccess | None = None,
 ) -> None:
+    caption = WELCOME_TEXT
+    if access is not None:
+        caption = f"{WELCOME_TEXT}\n\n{format_tariff_block(access)}"
     await _send_branded_message(
         target,
         settings,
-        WELCOME_TEXT,
+        caption,
         None,
     )
     await _publish_bottom_menu(target, waiting_count)
@@ -925,6 +978,8 @@ def _issue_individual_key(
     amount: float = 50,
     days: int = 30,
     quota: int = 300,
+    plan: str = "",
+    pool_owner: int | None = None,
 ) -> str:
     access_repository.remove_unused_keys_for_user(telegram_id)
     for _ in range(5):
@@ -936,6 +991,8 @@ def _issue_individual_key(
             amount=amount,
             duration_days=days,
             quota=quota,
+            plan=plan,
+            pool_owner=pool_owner,
         ):
             return candidate
     return ""
@@ -981,6 +1038,7 @@ async def _execute_check(
     gpt_analyzer: GPTAnalyzer | None = None,
     access_repository: AccessRepository | None = None,
     recovery: SourceRecoveryWatch | None = None,
+    charge: bool = False,
 ) -> None:
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
@@ -1065,11 +1123,17 @@ async def _execute_check(
         formatted = format_check_report(report)
 
     analysis_text = None
+    show_verdict = True
+    if access_repository is not None and message.from_user:
+        payer = access_repository.billing_account(message.from_user.id)
+        if payer is not None and payer.plan == "LITE":
+            show_verdict = False
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
         analysis_text = await gpt_analyzer.analyze(
             report,
             format_check_report(report, for_display=False),
             lookup_text,
+            show_verdict=show_verdict,
         )
     if lookup_text is not None and report is not None:
         second_source = analysis_text
@@ -1103,6 +1167,17 @@ async def _execute_check(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
         return
+
+    if access_repository is not None and message.from_user:
+        payer = access_repository.billing_account(message.from_user.id)
+        if payer is not None:
+            left = payer.quota_remaining
+            if charge and left is not None:
+                left = max(0, left - 1)
+            formatted = (
+                f"{formatted}\n\n"
+                f"{format_tariff_block(payer, remaining=left)}"
+            )
 
     chunks = split_telegram_messages(formatted, max_len=TELEGRAM_MAX_MESSAGE_LEN)
     ctx = ActiveCheckContext(
@@ -1146,6 +1221,9 @@ async def _execute_check(
             )
         ctx.result_message_id = last_msg.message_id
 
+    if charge and access_repository is not None and ctx.user_id:
+        access_repository.consume_request(ctx.user_id)
+
     # Resolve record_id in background after user already received the result
     ctx.resolve_task = asyncio.create_task(
         _resolve_record_background(
@@ -1165,12 +1243,15 @@ async def cmd_start(
     user_id = message.from_user.id if message.from_user else 0
     access = access_repository.get_user(user_id)
     if user_id in settings.allowed_user_ids or (
-        access and access.is_active and access.role
+        access
+        and access.role
+        and (access.is_active or access.status == "paid" or bool(access.plan))
     ):
         await _send_welcome(
             message,
             settings,
             waiting_count=_open_waiting_count(access_repository, user_id),
+            access=_menu_access(access_repository, user_id),
         )
     elif access and access.is_active:
         await message.answer(
@@ -1258,20 +1339,9 @@ async def handle_onboarding_contact(
         await message.answer(
             "Этот номер уже привязан к другому аккаунту. "
             "Напишите администратору для проверки.",
-            reply_markup=payment_keyboard(settings.admin_contact_url),
+            reply_markup=admin_link_keyboard(settings.admin_contact_url),
         )
         await state.clear()
-        return
-    raw_key = _issue_individual_key(
-        access_repository,
-        telegram_id=message.from_user.id,
-        created_by=message.from_user.id,
-    )
-    if not raw_key:
-        await state.clear()
-        await message.answer(
-            "Не удалось создать заявку. Попробуйте ещё раз или напишите администратору."
-        )
         return
     notification_chats = (
         [settings.admin_notifications_chat_id]
@@ -1287,9 +1357,8 @@ async def handle_onboarding_contact(
                 f"Telegram: @{html.escape(message.from_user.username or 'нет')}\n"
                 f"Telegram ID: <code>{message.from_user.id}</code>\n"
                 f"Телефон: <code>{html.escape(phone)}</code>\n\n"
-                f"Ключ: <code>{html.escape(raw_key)}</code>\n"
-                "Тариф: $50 · 30 дней · 300 запросов\n\n"
-                "После подтверждения оплаты отправьте ключ пользователю.",
+                "Пользователь выберет тариф и напишет вам.\n"
+                f"Ключ после выбора: /genkey <code>{message.from_user.id}</code> ТАРИФ",
                 parse_mode="HTML",
             )
         except Exception:
@@ -1340,7 +1409,7 @@ async def handle_access_key(
     if role == "agency":
         await state.set_state(OnboardingStates.waiting_agency_website)
         await message.answer(
-            f"Ключ активирован: 30 дней, {result.quota} запросов.\n\n"
+            f"{_activation_notice(result)}\n\n"
             "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
         )
         return
@@ -1356,7 +1425,7 @@ async def handle_access_key(
         return
     await state.clear()
     await message.answer(
-        f"Ключ активирован: 30 дней, {result.quota} запросов.\n\n"
+        f"{_activation_notice(result)}\n\n"
         "Теперь выберите, кто вы:",
         reply_markup=role_keyboard(),
     )
@@ -1387,16 +1456,12 @@ async def cb_role_agency(
     await callback.answer()
     if callback.message:
         await callback.message.answer(
-            f"{PAYMENT_TEXT}\n\n"
-            f"Ваш ID заявки: <code>{callback.from_user.id}</code>\n"
-            "Заявка и персональный ключ уже переданы администратору. "
-            "После оплаты отправьте ему этот ID.",
-            reply_markup=payment_keyboard(settings.admin_contact_url),
-            parse_mode="HTML",
-        )
-        await callback.message.answer(
-            "После оплаты нажмите «Ввести ключ».",
-            reply_markup=payment_keyboard(settings.admin_contact_url),
+            tariff_offer_text("agency", callback.from_user.id),
+            reply_markup=tariff_keyboard(
+                "agency",
+                callback.from_user.id,
+                settings.admin_contact_url,
+            ),
         )
 
 
@@ -1440,9 +1505,14 @@ async def handle_model_video_note(
         )
         return
     await state.clear()
+    await message.answer(MODEL_PAYMENT_TEXT)
     await message.answer(
-        MODEL_PAYMENT_TEXT,
-        reply_markup=payment_keyboard(settings.admin_contact_url),
+        tariff_offer_text("model", message.from_user.id),
+        reply_markup=tariff_keyboard(
+            "model",
+            message.from_user.id,
+            settings.admin_contact_url,
+        ),
     )
 
 
@@ -1496,6 +1566,7 @@ async def _finish_onboarding(
             access_repository,
             message.from_user.id,
         ),
+        access=_menu_access(access_repository, message.from_user.id),
     )
 
 
@@ -1572,8 +1643,8 @@ async def cmd_generate_key(
     parts = (message.text or "").split()
     if len(parts) < 2 or not parts[1].isdigit():
         await message.answer(
-            "Формат: /genkey TELEGRAM_ID [СУММА] [ДНИ] [ЛИМИТ]\n"
-            "По умолчанию: $50, 30 дней, 300 запросов."
+            "Формат: /genkey TELEGRAM_ID PROMO|LITE|PRO|BUSINESS\n"
+            "Дополнительный аккаунт: /genkey TELEGRAM_ID BUSINESS OWNER_ID"
         )
         return
     target_id = int(parts[1])
@@ -1584,12 +1655,74 @@ async def cmd_generate_key(
             "и отправить свой контакт боту."
         )
         return
+    if len(parts) < 3:
+        await message.answer("Укажите тариф: PROMO, LITE, PRO или BUSINESS.")
+        return
+    token = parts[2].upper()
+    if token in TARIFF_QUOTAS:
+        pool_owner = None
+        if token == "BUSINESS" and target.role != "agency":
+            await message.answer("Тариф BUSINESS доступен только агентствам.")
+            return
+        if token == "PROMO" and not access_repository.promo_allowed(target_id):
+            await message.answer(
+                "PROMO можно активировать один раз и только новому пользователю."
+            )
+            return
+        if len(parts) > 3:
+            if token != "BUSINESS" or not parts[3].isdigit():
+                await message.answer(
+                    "Дополнительный аккаунт: /genkey TELEGRAM_ID BUSINESS OWNER_ID"
+                )
+                return
+            pool_owner = int(parts[3])
+            owner = access_repository.get_user(pool_owner)
+            if (
+                owner is None
+                or owner.plan != "BUSINESS"
+                or owner.status != "paid"
+                or owner.billing_owner_id
+            ):
+                await message.answer("Основной аккаунт BUSINESS не найден.")
+                return
+        quota = 0 if pool_owner else TARIFF_QUOTAS[token]
+        raw_key = _issue_individual_key(
+            access_repository,
+            telegram_id=target_id,
+            created_by=message.from_user.id,
+            amount=0,
+            days=0,
+            quota=quota,
+            plan=token,
+            pool_owner=pool_owner,
+        )
+        if not raw_key:
+            await message.answer("Не удалось создать ключ. Попробуйте ещё раз.")
+            return
+        if pool_owner:
+            details = f"Общий лимит аккаунта <code>{pool_owner}</code>."
+        else:
+            details = f"Запросов: {quota}. Срок 30 дней не переносится."
+        await message.answer(
+            "Индивидуальный одноразовый ключ создан.\n\n"
+            f"Пользователь: <code>{target_id}</code>\n"
+            f"Ключ: <code>{html.escape(raw_key)}</code>\n"
+            f"Тариф: {TARIFF_TITLES[token]}\n"
+            f"{details}\n\n"
+            "Ключ сработает только для этого Telegram ID "
+            "и не пополняет лимит повторно.",
+            parse_mode="HTML",
+        )
+        return
     try:
-        amount = float(parts[2]) if len(parts) > 2 else 50
+        amount = float(parts[2])
         days = int(parts[3]) if len(parts) > 3 else 30
         quota = int(parts[4]) if len(parts) > 4 else 300
     except ValueError:
-        await message.answer("Сумма, дни и лимит должны быть числами.")
+        await message.answer(
+            "Тариф: PROMO, LITE, PRO или BUSINESS. "
+            "Для прежнего доступа укажите сумму, дни и лимит."
+        )
         return
     raw_key = _issue_individual_key(
         access_repository,
@@ -1701,6 +1834,7 @@ async def cb_main_menu(
                 access_repository,
                 callback.from_user.id,
             ),
+            access=_menu_access(access_repository, callback.from_user.id),
         )
 
 
@@ -1764,7 +1898,7 @@ async def handle_bottom_menu(
             reply_markup=support_link_keyboard(),
         )
         return
-    access = access_repository.get_user(user_id) if user_id else None
+    access = _menu_access(access_repository, user_id) if user_id else None
     await message.answer(
         format_subscription_status(
             access,
@@ -1836,15 +1970,17 @@ async def handle_phone_input(
         bot, message.from_user.id, access_repository, active_checks
     ):
         return
-    if (
+    charge = bool(
         message.from_user
         and message.from_user.id not in settings.allowed_user_ids
-        and not access_repository.consume_request(message.from_user.id)
-    ):
+    )
+    if charge and not access_repository.has_request(message.from_user.id):
         await state.clear()
-        await message.answer(
-            "Доступ закончился или исчерпан лимит запросов. Продлите подписку.",
-            reply_markup=payment_keyboard(settings.admin_contact_url),
+        await _answer_tariff_required(
+            message,
+            access_repository,
+            settings,
+            message.from_user.id,
         )
         return
     _spawn(crm.sync_pending(access_repository))
@@ -1859,6 +1995,7 @@ async def handle_phone_input(
         gpt_analyzer,
         access_repository,
         recovery,
+        charge=charge,
     )
 
 
@@ -1886,15 +2023,17 @@ async def handle_telegram_id_input(
         bot, message.from_user.id, access_repository, active_checks
     ):
         return
-    if (
+    charge = bool(
         message.from_user
         and message.from_user.id not in settings.allowed_user_ids
-        and not access_repository.consume_request(message.from_user.id)
-    ):
+    )
+    if charge and not access_repository.has_request(message.from_user.id):
         await state.clear()
-        await message.answer(
-            "Доступ закончился или исчерпан лимит запросов. Продлите подписку.",
-            reply_markup=payment_keyboard(settings.admin_contact_url),
+        await _answer_tariff_required(
+            message,
+            access_repository,
+            settings,
+            message.from_user.id,
         )
         return
     _spawn(crm.sync_pending(access_repository))
@@ -1907,6 +2046,7 @@ async def handle_telegram_id_input(
         telegram_id,
         access_repository=access_repository,
         recovery=recovery,
+        charge=charge,
     )
 
 

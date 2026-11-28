@@ -1,11 +1,32 @@
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
 )
+
+TARIFF_TITLES = {
+    "PROMO": "PRESIDENT SCORE PROMO",
+    "LITE": "PRESIDENT SCORE LITE",
+    "PRO": "PRESIDENT SCORE PRO",
+    "BUSINESS": "PRESIDENT SCORE BUSINESS",
+}
+TARIFF_QUOTAS = {
+    "PROMO": 25,
+    "LITE": 150,
+    "PRO": 600,
+    "BUSINESS": 2000,
+}
+_TARIFF_BUTTONS = {
+    "PROMO": "Промо",
+    "LITE": "Лайт",
+    "PRO": "Про",
+    "BUSINESS": "Бизнес",
+}
 
 
 def intro_keyboard(
@@ -107,18 +128,92 @@ def contact_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def payment_keyboard(admin_url: str) -> InlineKeyboardMarkup:
+def admin_link_keyboard(admin_url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Оплатить $50", url=admin_url)],
-            [
-                InlineKeyboardButton(
-                    text="Ввести ключ",
-                    callback_data="access:enter_key",
-                )
-            ],
+            [InlineKeyboardButton(text="Написать администратору", url=admin_url)]
         ]
     )
+
+
+def tariff_draft(plan: str, telegram_id: int) -> str:
+    title = TARIFF_TITLES[plan]
+    if plan == "PROMO":
+        opening = f"Добрый день! Хочу активировать бесплатный доступ к {title}."
+    else:
+        opening = f"Добрый день! Хочу приобрести доступ к {title}."
+    return f"{opening}\nID заявки: {telegram_id}"
+
+
+def admin_draft_url(admin_url: str, text: str) -> str:
+    cleaned = admin_url.strip().split("?", 1)[0].rstrip("/")
+    username = cleaned.rsplit("/", 1)[-1]
+    if not username or username.startswith("+"):
+        return admin_url
+    return f"https://t.me/{username}?text={quote(text)}"
+
+
+def tariff_offer_text(role: str, telegram_id: int) -> str:
+    promo = "PROMO — бесплатно, 25 запросов, один раз."
+    if role != "agency":
+        promo += " Для модели включает функции PRO."
+    lines = [
+        "Выберите тариф.",
+        "",
+        promo,
+        "LITE — 4 999 ₽, 150 запросов. В отчёте остаются данные проверки. "
+        "Рейтинг и рекомендация не выводятся.",
+        "PRO — 8 999 ₽, 600 запросов. В отчёте есть рейтинг и рекомендация.",
+    ]
+    if role == "agency":
+        lines.append(
+            "BUSINESS — 23 999 ₽, 2 000 запросов, функции PRO и до 10 аккаунтов."
+        )
+        payment = "Оплата: криптоперевод в BTC или USDT (TRC-20)."
+    else:
+        payment = (
+            "Оплата: СБП из российского банка или криптоперевод "
+            "в BTC или USDT (TRC-20)."
+        )
+    lines.extend(
+        [
+            "",
+            payment,
+            "Сумму перевода сообщает администратор.",
+            "",
+            f"ID заявки: {telegram_id}",
+            "После оплаты нажмите «Ввести ключ».",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def tariff_keyboard(
+    role: str,
+    telegram_id: int,
+    admin_url: str,
+) -> InlineKeyboardMarkup:
+    plans = ["PROMO", "LITE", "PRO"]
+    if role == "agency":
+        plans.append("BUSINESS")
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=_TARIFF_BUTTONS[plan],
+                url=admin_draft_url(admin_url, tariff_draft(plan, telegram_id)),
+            )
+        ]
+        for plan in plans
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="Ввести ключ",
+                callback_data="access:enter_key",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def role_keyboard() -> InlineKeyboardMarkup:

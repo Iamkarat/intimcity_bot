@@ -662,7 +662,9 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             contact_message.bot.send_message.assert_awaited_once()
             application_text = contact_message.bot.send_message.call_args.args[1]
             self.assertIn("Новая заявка PRESIDENT SCORE", application_text)
-            self.assertIn("Ключ: <code>PSC-", application_text)
+            self.assertIn("<code>777001</code>", application_text)
+            self.assertNotIn("$50", application_text)
+            self.assertNotIn("PSC-", application_text)
 
             self.assertTrue(
                 repository.add_key(
@@ -700,7 +702,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
 
             admin_message = MagicMock(spec=bot_module.Message)
             admin_message.from_user = SimpleNamespace(id=111111)
-            admin_message.text = "/genkey 777002"
+            admin_message.text = "/genkey 777002 PRO"
             admin_message.answer = AsyncMock()
 
             await bot_module.cmd_generate_key(
@@ -712,7 +714,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             response = admin_message.answer.call_args.args[0]
             raw_key = response.split("Ключ: <code>", 1)[1].split("</code>", 1)[0]
             self.assertTrue(raw_key.startswith("PSC-"))
-            self.assertTrue(repository.activate_key(777002, raw_key).ok)
+            self.assertIn("PRESIDENT SCORE PRO", response)
+            activated = repository.activate_key(777002, raw_key)
+            self.assertTrue(activated.ok)
+            access = repository.get_user(777002)
+            self.assertEqual(access.plan, "PRO")
+            self.assertEqual(access.quota_total, 600)
+            self.assertIsNone(access.access_until)
             repository.close()
 
     async def test_foreign_contact_is_rejected(self) -> None:
@@ -785,10 +793,14 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 reply_to_message_id=91,
             )
             self.assertEqual(repository.get_user(777003).video_note_file_id, "video-note-1")
-            self.assertEqual(circle.answer.await_args.args[0], bot_module.MODEL_PAYMENT_TEXT)
+            replies = [call.args[0] for call in circle.answer.await_args_list]
+            self.assertEqual(replies[0], "Заявка с видеокружком отправлена на проверку.")
+            self.assertIn("СБП", replies[1])
+            self.assertNotIn("BUSINESS", replies[1])
+            buttons = circle.answer.await_args.kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
-                circle.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,
-                "Оплатить $50",
+                [row[0].text for row in buttons],
+                ["Промо", "Лайт", "Про", "Ввести ключ"],
             )
             self.assertIsNone(await self.state.get_state())
             repository.close()
@@ -808,9 +820,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 callback, self.state, settings, repository
             )
             self.assertEqual(repository.get_user(777004).role, "agency")
+            agency_offer = callback.message.answer.await_args_list[0].args[0]
+            self.assertIn("криптоперевод", agency_offer)
+            self.assertNotIn("СБП", agency_offer)
+            agency_buttons = callback.message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
-                callback.message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard[0][0].text,
-                "Оплатить $50",
+                [row[0].text for row in agency_buttons],
+                ["Промо", "Лайт", "Про", "Бизнес", "Ввести ключ"],
             )
             self.assertIsNone(await self.state.get_state())
 
@@ -1779,7 +1795,11 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
         text = bot_module.format_subscription_status(None, unlimited=False)
         self.assertEqual(
             text,
-            "💳 Статус подписки\n\nБаланс: 0 $\nОсталось запросов: 0",
+            "💳 Статус подписки\n"
+            "\n"
+            "Тариф: нет\n"
+            "Осталось запросов: 0\n"
+            "Баланс: 0 $",
         )
 
     async def test_menu_buttons_keep_the_phone_prompt_open(self) -> None:
@@ -1909,6 +1929,73 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
                 MagicMock(),
             )
             intimcity.check_fast.assert_awaited()
+            card = message.answer.return_value.edit_text.await_args.args[0]
+            self.assertIn("Тариф: действующий доступ", card)
+            self.assertIn("Осталось запросов: 298 из 300", card)
+            self.assertEqual(repository.get_user(222).quota_remaining, 298)
+            repository.close()
+
+    def test_two_ids_show_their_own_tariffs(self) -> None:
+        from urllib.parse import unquote
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            repository.touch_user(8101, "pro_user")
+            repository.touch_user(8102, "lite_user")
+            repository.set_contact(8101, "+79990008101")
+            repository.set_contact(8102, "+79990008102")
+            repository.set_role(8101, "model")
+            repository.set_role(8102, "agency")
+            repository.add_key(
+                "PRO-8101",
+                created_by=1,
+                assigned_to=8101,
+                amount=0,
+                duration_days=0,
+                quota=600,
+                plan="PRO",
+            )
+            repository.add_key(
+                "LITE-8102",
+                created_by=1,
+                assigned_to=8102,
+                amount=0,
+                duration_days=0,
+                quota=150,
+                plan="LITE",
+            )
+            self.assertTrue(repository.activate_key(8101, "PRO-8101").ok)
+            self.assertTrue(repository.activate_key(8102, "LITE-8102").ok)
+            repository.consume_request(8101)
+            pro_text = bot_module.format_tariff_block(repository.billing_account(8101))
+            lite_text = bot_module.format_tariff_block(repository.billing_account(8102))
+            self.assertEqual(
+                pro_text,
+                "Тариф: PRESIDENT SCORE PRO\nОсталось запросов: 599 из 600",
+            )
+            self.assertEqual(
+                lite_text,
+                "Тариф: PRESIDENT SCORE LITE\nОсталось запросов: 150 из 150",
+            )
+            model_keyboard = bot_module.tariff_keyboard(
+                "model", 8101, "https://t.me/Video_lifeee"
+            )
+            promo_url = model_keyboard.inline_keyboard[0][0].url
+            pro_url = model_keyboard.inline_keyboard[2][0].url
+            self.assertIn(
+                "Хочу активировать бесплатный доступ к PRESIDENT SCORE PROMO.",
+                unquote(promo_url),
+            )
+            self.assertIn("ID заявки: 8101", unquote(promo_url))
+            self.assertIn(
+                "Хочу приобрести доступ к PRESIDENT SCORE PRO.",
+                unquote(pro_url),
+            )
+            self.assertEqual(len(model_keyboard.inline_keyboard), 4)
+            agency_keyboard = bot_module.tariff_keyboard(
+                "agency", 8102, "https://t.me/Video_lifeee"
+            )
+            self.assertEqual(agency_keyboard.inline_keyboard[3][0].text, "Бизнес")
             repository.close()
 
 

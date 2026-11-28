@@ -1056,6 +1056,8 @@ def build_rating(
     report: CheckReport,
     evidence: dict[str, Any],
     custom_emoji_ids: dict[str, str] | None = None,
+    *,
+    show_verdict: bool = True,
 ) -> str:
     documents = [str(value) for value in evidence.get("documents_found") or []]
     banks = [str(value) for value in evidence.get("qualifying_banks") or []]
@@ -1169,8 +1171,17 @@ def build_rating(
             [
                 "",
                 "<i>История проверки недоступна, итоговый балл не выставлен.</i>",
+            ]
+        )
+        if show_verdict:
+            conclusion.extend(["", "<b>Рейтинг не рассчитан.</b>"])
+        conclusion.append(who_is_this)
+    elif not show_verdict:
+        conclusion.extend(
+            [
                 "",
-                "<b>Рейтинг не рассчитан.</b>",
+                f"<i>{esc(analysis)}</i>",
+                "",
                 who_is_this,
             ]
         )
@@ -1249,6 +1260,8 @@ class GPTAnalyzer:
         report: CheckReport,
         report_text: str,
         void_text: str,
+        *,
+        show_verdict: bool = True,
     ) -> str | None:
         if not self._api_key:
             logger.warning("GPT analysis skipped: OPENAI_API_KEY is not configured.")
@@ -1264,6 +1277,7 @@ class GPTAnalyzer:
                 report,
                 _enrich_evidence(evidence, void_text),
                 self._custom_emoji_ids,
+                show_verdict=show_verdict,
             )
         except Exception as exc:
             logger.warning("GPT analysis failed (%s).", type(exc).__name__)
