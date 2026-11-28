@@ -798,6 +798,8 @@ def _phonebook_points(count: int) -> int:
 def _name_points(name_match: str, identity_conflict: bool) -> int:
     if identity_conflict or name_match == "mismatch":
         return -20
+    if name_match == "match":
+        return 15
     return 0
 
 
@@ -832,9 +834,24 @@ def _found_documents(documents: list[str]) -> list[str]:
     return found
 
 
-def _nationality_points(label: str) -> int:
-    if label == "Русский":
-        return 15
+def _country_points(country: str) -> int:
+    normalized = country.strip().casefold()
+    if not normalized or normalized == "нет данных":
+        return 0
+    russian_markers = (
+        "россия",
+        "russia",
+        "рф",
+        "russian federation",
+        "российская федерация",
+    )
+    if any(marker in normalized for marker in russian_markers):
+        return 10
+    return -10
+
+
+def _name_origin_points(label: str) -> int:
+    """Extra points for the given name. A non-Slavic name costs 15."""
     if label == "Не русский":
         return -15
     return 0
@@ -870,6 +887,7 @@ def _calculate_score(
     phonebook_entries: int,
     name_match: str,
     nationality: str,
+    country: str,
     identity_conflict: bool,
     serious_gemor: bool = False,
 ) -> tuple[int, dict[str, Any]]:
@@ -882,7 +900,7 @@ def _calculate_score(
     bank_points, bank_note = _bank_points(banks, excluded)
     phonebook_points = _phonebook_points(phonebook_entries)
     name_score = _name_points(name_match, identity_conflict)
-    nation_points = _nationality_points(nationality)
+    nation_points = _country_points(country) + _name_origin_points(nationality)
     no_visit_points = _no_visit_points(report)
     raw = (
         passage_points
@@ -1102,6 +1120,7 @@ def build_rating(
         phonebook_entries=phonebook_entries,
         name_match=name_match,
         nationality=nationality,
+        country=country,
         identity_conflict=identity_conflict,
         serious_gemor=bool(evidence.get("serious_gemor")),
     )

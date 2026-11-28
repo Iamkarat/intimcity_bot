@@ -99,7 +99,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("<b>ФИО:</b> Георгий Григорьевич В.", conflict)
         self.assertIn("В записях разные ФИО", conflict)
-        self.assertIn("<b>Рейтинг 85%</b> 🟡", conflict)
+        self.assertNotIn("Уолтер Уайт", conflict)
         self.assertIn("паспорт указывает на другое имя", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
@@ -142,13 +142,13 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 20 раз", result)
 
     def test_name_origin_uses_the_given_name_not_the_country(self) -> None:
-        from services.gpt_analysis import _name_origin_label, _nationality_points
+        from services.gpt_analysis import _name_origin_label, _name_origin_points
 
         self.assertEqual(_name_origin_label("Максим"), "Русский")
-        self.assertEqual(_nationality_points("Русский"), 15)
+        self.assertEqual(_name_origin_points("Русский"), 0)
         self.assertEqual(_name_origin_label("Обухов Владимир Александрович"), "Русский")
         self.assertEqual(_name_origin_label("Сарвар Камол Угли"), "Не русский")
-        self.assertEqual(_nationality_points("Не русский"), -15)
+        self.assertEqual(_name_origin_points("Не русский"), -15)
 
         russian_resident = build_rating(
             self._report(),
@@ -179,6 +179,18 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(_no_visit_points(checked), -15)
         self.assertEqual(_no_visit_points(empty), 0)
+        guest = build_rating(
+            checked,
+            _evidence(
+                full_name="Миралимов Сарвар Камол Угли",
+                bank_identity="Сарвар Камол угли М.",
+                country="Россия",
+                phonebook_entries=26,
+                name_match="match",
+            ),
+        )
+        self.assertIn("🧑 <b>Не русский</b> ❌", guest)
+        self.assertIn("<b>Рейтинг 45%</b>", guest)
         shown = format_check_report(empty)
         self.assertIn("Первоход", shown)
         self.assertIn("0 проверок", shown)
@@ -309,7 +321,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        self.assertIn("<b>Рейтинг 85%</b> 🟡", result)
+        self.assertIn("<b>Рейтинг 95%</b> 🟡", result)
 
     def test_contacts_over_five_are_collapsed_for_display(self) -> None:
         names = [f"Имя {index}" for index in range(1, 8)]
@@ -482,7 +494,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             reviews=[ModelReview(date="01.01.2026", category="Гемор", text="долго рассказывал")],
         )
         harmless_result = build_rating(harmless, _evidence())
-        self.assertIn("<b>Рейтинг 85%</b> 🟡", harmless_result)
+        self.assertIn("<b>Рейтинг 95%</b> 🟡", harmless_result)
         self.assertNotIn("рейтинг обнулён", harmless_result)
 
     def test_similar_review_zeroes_rating_and_negation_does_not(self) -> None:
