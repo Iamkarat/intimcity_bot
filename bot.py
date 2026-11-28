@@ -970,6 +970,126 @@ async def _send_intro(target: Message, settings: Settings) -> None:
     )
 
 
+_TARIFF_KEY_LABELS = {
+    "PROMO": "Промо",
+    "LITE": "Лайт",
+    "PRO": "Про",
+    "BUSINESS": "Бизнес",
+}
+
+
+def _plans_for_role(role: str) -> tuple[str, ...]:
+    if role == "agency":
+        return ("PROMO", "LITE", "PRO", "BUSINESS")
+    return ("PROMO", "LITE", "PRO")
+
+
+def _application_text(
+    username: str,
+    telegram_id: int,
+    phone: str,
+    keys: dict[str, str] | None = None,
+) -> str:
+    lines = [
+        "💳 <b>Новая заявка PRESIDENT SCORE</b>",
+        "",
+        f"Telegram: @{html.escape(username or 'нет')}",
+        f"Telegram ID: <code>{telegram_id}</code>",
+        f"Телефон: <code>{html.escape(phone)}</code>",
+        "",
+    ]
+    if not keys:
+        lines.append("Пользователь выберет тариф и напишет вам.")
+        return "\n".join(lines)
+    lines.append("Ключи:")
+    for plan in _TARIFF_KEY_LABELS:
+        raw_key = keys.get(plan)
+        if not raw_key:
+            continue
+        lines.append(
+            f"{_TARIFF_KEY_LABELS[plan]}: <code>{html.escape(raw_key)}</code>"
+        )
+    return "\n".join(lines)
+
+
+def _issue_tariff_keys(
+    access_repository: AccessRepository,
+    *,
+    telegram_id: int,
+    created_by: int,
+    plans: tuple[str, ...],
+) -> dict[str, str]:
+    """One fresh key per tariff. Unused leftovers are replaced together."""
+    access_repository.remove_unused_keys_for_user(telegram_id)
+    issued: dict[str, str] = {}
+    for plan in plans:
+        for _ in range(5):
+            candidate = f"PSC-{secrets.token_urlsafe(24)}"
+            if access_repository.add_key(
+                candidate,
+                created_by=created_by,
+                assigned_to=telegram_id,
+                amount=0,
+                duration_days=0,
+                quota=TARIFF_QUOTAS[plan],
+                plan=plan,
+            ):
+                issued[plan] = candidate
+                break
+    return issued
+
+
+async def _publish_tariff_keys(
+    bot: Bot,
+    settings: Settings,
+    access_repository: AccessRepository,
+    telegram_id: int,
+    plans: tuple[str, ...],
+) -> None:
+    user = access_repository.get_user(telegram_id)
+    if user is None:
+        return
+    keys = _issue_tariff_keys(
+        access_repository,
+        telegram_id=telegram_id,
+        created_by=telegram_id,
+        plans=plans,
+    )
+    if len(keys) != len(plans):
+        logger.warning("Could not issue every tariff key for %s.", telegram_id)
+        return
+    text = _application_text(user.username, telegram_id, user.phone, keys)
+    anchors = access_repository.application_anchors_for(telegram_id)
+    if not anchors:
+        chats = (
+            [settings.admin_notifications_chat_id]
+            if settings.admin_notifications_chat_id
+            else list(settings.allowed_user_ids)
+        )
+        anchors = [(chat_id, 0) for chat_id in chats]
+    for chat_id, message_id in anchors:
+        if message_id:
+            try:
+                await bot.edit_message_text(
+                    text,
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    parse_mode="HTML",
+                )
+                continue
+            except Exception:
+                logger.warning("Could not write tariff keys into %s.", chat_id)
+        try:
+            await bot.send_message(
+                chat_id,
+                text,
+                reply_to_message_id=message_id or None,
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.warning("Could not send tariff keys to %s.", chat_id)
+
+
 def _issue_individual_key(
     access_repository: AccessRepository,
     *,
@@ -1353,12 +1473,11 @@ async def handle_onboarding_contact(
         try:
             sent = await message.bot.send_message(
                 chat_id,
-                "💳 <b>Новая заявка PRESIDENT SCORE</b>\n\n"
-                f"Telegram: @{html.escape(message.from_user.username or 'нет')}\n"
-                f"Telegram ID: <code>{message.from_user.id}</code>\n"
-                f"Телефон: <code>{html.escape(phone)}</code>\n\n"
-                "Пользователь выберет тариф и напишет вам.\n"
-                f"Ключ после выбора: /genkey <code>{message.from_user.id}</code> ТАРИФ",
+                _application_text(
+                    message.from_user.username or "",
+                    message.from_user.id,
+                    phone,
+                ),
                 parse_mode="HTML",
             )
         except Exception:
@@ -1454,6 +1573,13 @@ async def cb_role_agency(
     access_repository.set_role(callback.from_user.id, "agency")
     await state.clear()
     await callback.answer()
+    await _publish_tariff_keys(
+        callback.bot,
+        settings,
+        access_repository,
+        callback.from_user.id,
+        _plans_for_role("agency"),
+    )
     if callback.message:
         await callback.message.answer(
             tariff_offer_text("agency", callback.from_user.id),
@@ -1504,6 +1630,13 @@ async def handle_model_video_note(
             "Не удалось отправить кружок на проверку. Отправьте его ещё раз."
         )
         return
+    await _publish_tariff_keys(
+        message.bot,
+        settings,
+        access_repository,
+        message.from_user.id,
+        _plans_for_role("model"),
+    )
     await state.clear()
     await message.answer(MODEL_PAYMENT_TEXT)
     await message.answer(

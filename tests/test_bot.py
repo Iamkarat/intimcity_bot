@@ -665,6 +665,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertIn("<code>777001</code>", application_text)
             self.assertNotIn("$50", application_text)
             self.assertNotIn("PSC-", application_text)
+            self.assertNotIn("/genkey", application_text)
 
             self.assertTrue(
                 repository.add_key(
@@ -784,6 +785,8 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             circle.answer = AsyncMock()
             circle.bot = MagicMock()
             circle.bot.send_video_note = AsyncMock()
+            circle.bot.edit_message_text = AsyncMock()
+            circle.bot.send_message = AsyncMock()
             await bot_module.handle_model_video_note(
                 circle, self.state, settings, repository
             )
@@ -802,6 +805,19 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 [row[0].text for row in buttons],
                 ["Промо", "Лайт", "Про", "Ввести ключ"],
             )
+            group_text = circle.bot.edit_message_text.await_args.args[0]
+            self.assertNotIn("/genkey", group_text)
+            self.assertNotIn("Бизнес", group_text)
+            issued = {}
+            for label, plan in (("Промо", "PROMO"), ("Лайт", "LITE"), ("Про", "PRO")):
+                self.assertIn(f"{label}: <code>PSC-", group_text)
+                raw_key = group_text.split(f"{label}: <code>", 1)[1].split("</code>", 1)[0]
+                issued[plan] = raw_key
+            self.assertEqual(len(set(issued.values())), 3)
+            for plan, raw_key in issued.items():
+                activated = repository.activate_key(777003, raw_key)
+                self.assertTrue(activated.ok, activated.message)
+                self.assertEqual(activated.plan, plan)
             self.assertIsNone(await self.state.get_state())
             repository.close()
 
@@ -811,9 +827,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
             repository.touch_user(777004, "agency")
             repository.set_contact(777004, "+79990001123")
+            repository.set_application_anchors(777004, [(-5547564452, 91)])
             callback = MagicMock()
             callback.from_user = SimpleNamespace(id=777004)
             callback.answer = AsyncMock()
+            callback.bot = MagicMock()
+            callback.bot.edit_message_text = AsyncMock()
+            callback.bot.send_message = AsyncMock()
             callback.message = MagicMock()
             callback.message.answer = AsyncMock()
             await bot_module.cb_role_agency(
@@ -828,6 +848,10 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 [row[0].text for row in agency_buttons],
                 ["Промо", "Лайт", "Про", "Бизнес", "Ввести ключ"],
             )
+            agency_keys = callback.bot.edit_message_text.await_args.args[0]
+            self.assertNotIn("/genkey", agency_keys)
+            for label in ("Промо", "Лайт", "Про", "Бизнес"):
+                self.assertIn(f"{label}: <code>PSC-", agency_keys)
             self.assertIsNone(await self.state.get_state())
 
             repository.add_key(
