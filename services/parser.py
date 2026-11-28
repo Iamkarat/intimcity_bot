@@ -411,10 +411,23 @@ def format_check_report(
         or stats.virt
     )
     if not has_city_data:
-        sections = [
-            "Первоход",
-            "Геморы не найдены ✅" if for_display else "Геморы не найдены",
-        ]
+        if for_display:
+            empty_lines = [
+                "Первоход",
+                "0 проверок",
+                "0 был 🟢",
+                "0 не был ⚪️",
+                "Геморы не найдены ✅",
+            ]
+        else:
+            empty_lines = [
+                "Первоход",
+                "0 проверок всего",
+                "0 проходок✅",
+                "0 не был ⚪️",
+                "Геморы не найдены",
+            ]
+        sections = ["\n".join(empty_lines)]
         if applied_status_note:
             sections.append(applied_status_note)
         return "\n\n".join(sections).strip()

@@ -54,7 +54,9 @@ phonebook_names — все уникальные подписи из телефо
 8. summary — 1–3 предложения по всем переданным данным этой анкеты:
 проходки за последние 12 месяцев, текст отзывов, документы, банки кроме Ozon Банка
 и Еком Банка, число записей телефонной книги, совпадение имени в банках и телефонной
-книге, национальность. Если негатив взят из отзыва, так и напиши.
+книге, происхождение имени. Славянское имя в ФИО — русский, неславянское —
+не русский. Страну и регион для этого не используй. Если негатив взят из отзыва,
+так и напиши.
 Не ставь балл, не выбирай итоговую рекомендацию и не выдумывай факты.
 """.strip()
 
@@ -251,20 +253,76 @@ def _plural_raz(count: int) -> str:
     return "раз"
 
 
-def _nationality_label(country: str) -> str:
-    normalized = country.strip().casefold()
-    if not normalized or normalized == "нет данных":
+_PATRONYMIC_MARKERS = frozenset({
+    "угли",
+    "оглы",
+    "углы",
+    "огли",
+    "кызы",
+    "кизи",
+    "гызы",
+    "уулу",
+})
+_SLAVIC_GIVEN_NAMES = frozenset({
+    "александр", "алексей", "анастасия", "анатолий", "андрей", "анна", "антон",
+    "артем", "аркадий", "алена", "алина", "алла", "богдан", "борис", "вадим",
+    "валентин", "валентина", "валерий", "валерия", "варвара", "василиса",
+    "василий", "вера", "вероника", "виктор", "виктория", "виталий", "владимир",
+    "владислав", "всеволод", "вячеслав", "галина", "геннадий", "георгий", "глеб",
+    "григорий", "даниил", "данил", "дарья", "денис", "дмитрий", "евгений",
+    "евгения", "егор", "екатерина", "елена", "захар", "зинаида", "иван", "игнат",
+    "игорь", "илья", "инна", "ирина", "кирилл", "константин", "ксения", "лариса",
+    "лев", "леонид", "лидия", "любовь", "людмила", "макар", "максим", "маргарита",
+    "марина", "мария", "матвей", "милана", "мирон", "михаил", "мстислав", "назар",
+    "надежда", "наталья", "наталия", "никита", "николай", "нина", "оксана", "олег",
+    "ольга", "остап", "павел", "петр", "полина", "прохор", "раиса", "роман",
+    "ростислав", "руслан", "савва", "светлана", "святослав", "семен", "сергей",
+    "снежана", "софия", "софья", "станислав", "степан", "тамара", "тарас",
+    "татьяна", "тимофей", "тихон", "ульяна", "федор", "юлия", "юрий", "яков",
+    "яна", "ярослав", "гордей", "кузьма", "лука", "марк", "платон", "потап",
+    "савелий",
+})
+_NON_SLAVIC_GIVEN_NAMES = frozenset({
+    "абдул", "абдулла", "абдуллах", "азиз", "азизбек", "азим", "аиша", "айша",
+    "акмал", "али", "алишер", "аслан", "ахмед", "ахмад", "барно", "бахром",
+    "бахтиер", "бахтияр", "бекзод", "гузаль", "гулноз", "гулнора", "джамшид",
+    "джасур", "дилдора", "дилноза", "дониёр", "дониер", "достон", "жавлон",
+    "жавохир", "жахонгир", "зарина", "зухра", "ибрагим", "илхом", "ильхом",
+    "ислом", "исмаил", "исмоил", "камол", "камола", "кахрамон", "лейла", "леила",
+    "малика", "мансур", "магомед", "магомет", "мадина", "муниса", "мурад",
+    "мурод", "мухаммад", "мухаммед", "нигора", "нилуфар", "нодир", "нодира",
+    "нозим", "отабек", "рамзан", "расул", "рашид", "рустам", "саид", "санжар",
+    "сарвар", "сардор", "сардорбек", "севара", "улугбек", "умар", "усман",
+    "фатима", "фаррух", "фарход", "феруза", "хасан", "хуршид", "хусан", "хусен",
+    "хусейн", "шавкат", "шамиль", "шахноза", "шерзод", "шухрат", "юсуп", "юсуф",
+    "эльдар", "эльман",
+})
+_PATRONYMIC_RE = re.compile(r"(?:ович|евич|ьевич|овна|евна|ична|инична)$")
+
+
+def _name_origin_label(full_name: str) -> str:
+    """Slavic or non-Slavic given name. Country and region are not used."""
+    cleaned = full_name.strip().casefold().replace("ё", "е")
+    if not cleaned or cleaned == "нет данных":
         return "Национальность не определена"
-    russian_markers = (
-        "россия",
-        "russia",
-        "рф",
-        "russian federation",
-        "российская федерация",
-    )
-    if any(marker in normalized for marker in russian_markers):
+    tokens = [
+        token
+        for token in re.split(r"[^a-zа-я]+", cleaned)
+        if token
+    ]
+    has_marker = any(token in _PATRONYMIC_MARKERS for token in tokens)
+    body = [
+        token
+        for token in tokens
+        if token not in _PATRONYMIC_MARKERS and not _PATRONYMIC_RE.search(token)
+    ]
+    slavic = [token for token in body if token in _SLAVIC_GIVEN_NAMES]
+    foreign = [token for token in body if token in _NON_SLAVIC_GIVEN_NAMES]
+    if slavic and not foreign:
         return "Русский"
-    return "Не русский"
+    if foreign or (has_marker and not slavic):
+        return "Не русский"
+    return "Национальность не определена"
 
 
 def _telegram_profile_url(value: str) -> str | None:
@@ -740,8 +798,6 @@ def _phonebook_points(count: int) -> int:
 def _name_points(name_match: str, identity_conflict: bool) -> int:
     if identity_conflict or name_match == "mismatch":
         return -20
-    if name_match == "match":
-        return 15
     return 0
 
 
@@ -778,9 +834,18 @@ def _found_documents(documents: list[str]) -> list[str]:
 
 def _nationality_points(label: str) -> int:
     if label == "Русский":
-        return 10
+        return 15
     if label == "Не русский":
-        return -10
+        return -15
+    return 0
+
+
+def _no_visit_points(report: CheckReport) -> int:
+    """City checked the number, but there were no visits."""
+    if not report.history_available:
+        return 0
+    if report.stats.total >= 1 and report.stats.passed <= 0:
+        return -15
     return 0
 
 
@@ -818,6 +883,7 @@ def _calculate_score(
     phonebook_points = _phonebook_points(phonebook_entries)
     name_score = _name_points(name_match, identity_conflict)
     nation_points = _nationality_points(nationality)
+    no_visit_points = _no_visit_points(report)
     raw = (
         passage_points
         + ratio_points
@@ -826,6 +892,7 @@ def _calculate_score(
         + phonebook_points
         + name_score
         + nation_points
+        + no_visit_points
     )
     if gemor_kind == "harmless":
         raw -= 20
@@ -991,6 +1058,7 @@ def build_rating(
     esc = lambda value: html.escape(str(value), quote=False)
 
     full_name = str(evidence.get("full_name") or "").strip() or "Нет данных"
+    dossier_name = full_name
     country = str(evidence.get("country") or "").strip() or "Нет данных"
     bank_identity_raw = str(evidence.get("bank_identity") or "").strip()
     if (
@@ -1016,7 +1084,7 @@ def build_rating(
     ]
     contacts_text = _format_contacts(phonebook_names)
     document_keys = {value.casefold() for value in documents}
-    nationality = _nationality_label(country)
+    nationality = _name_origin_label(dossier_name)
     raw_telegram = str(evidence.get("telegram_url") or "").strip()
     telegram_url = _who_is_this_href(report, raw_telegram)
     if telegram_url:

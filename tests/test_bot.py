@@ -192,6 +192,9 @@ class TestParserAndFormatting(unittest.TestCase):
             )
         )
         self.assertIn("Первоход", text)
+        self.assertIn("0 проверок", text)
+        self.assertIn("0 был 🟢", text)
+        self.assertIn("0 не был ⚪️", text)
         self.assertIn("Геморы не найдены", text)
         unavailable = format_check_report(
             CheckReport(

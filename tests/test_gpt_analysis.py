@@ -12,6 +12,7 @@ from services.parser import (
     CheckStats,
     DateCheckEntry,
     ModelReview,
+    format_check_report,
 )
 
 
@@ -98,7 +99,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("<b>ФИО:</b> Георгий Григорьевич В.", conflict)
         self.assertIn("В записях разные ФИО", conflict)
-        self.assertNotIn("Уолтер Уайт", conflict)
+        self.assertIn("<b>Рейтинг 85%</b> 🟡", conflict)
         self.assertIn("паспорт указывает на другое имя", conflict)
         self.assertIn("<b>Рекомендации</b>", result)
         self.assertIn(
@@ -128,7 +129,8 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
                 phonebook_entries=2,
                 name_match="unknown",
                 report_requests=20,
-                country="Казахстан",
+                full_name="Сарвар Камол Угли",
+                country="Россия",
             ),
         )
 
@@ -136,7 +138,52 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("🛂 <b>Паспорт:</b> ❌", result)
         self.assertIn("🏛 <b>Гос услуги:</b> ❌", result)
         self.assertIn("🧑 <b>Не русский</b> ❌", result)
+        self.assertIn("<b>Страна:</b> Россия", result)
         self.assertIn("<b>Пробивался PRESIDENT SCORE :</b> 20 раз", result)
+
+    def test_name_origin_uses_the_given_name_not_the_country(self) -> None:
+        from services.gpt_analysis import _name_origin_label, _nationality_points
+
+        self.assertEqual(_name_origin_label("Максим"), "Русский")
+        self.assertEqual(_nationality_points("Русский"), 15)
+        self.assertEqual(_name_origin_label("Обухов Владимир Александрович"), "Русский")
+        self.assertEqual(_name_origin_label("Сарвар Камол Угли"), "Не русский")
+        self.assertEqual(_nationality_points("Не русский"), -15)
+
+        russian_resident = build_rating(
+            self._report(),
+            _evidence(full_name="Сарвар Камол Угли", country="Россия"),
+        )
+        self.assertIn("🧑 <b>Не русский</b> ❌", russian_resident)
+        slavic = build_rating(
+            self._report(),
+            _evidence(full_name="Максим", country="Узбекистан"),
+        )
+        self.assertIn("🧑 <b>Русский</b> ✅", slavic)
+
+    def test_city_checks_without_a_visit_cost_fifteen_points(self) -> None:
+        from services.gpt_analysis import _no_visit_points
+
+        checked = self._report()
+        checked = CheckReport(
+            check_type=checked.check_type,
+            query=checked.query,
+            stats=CheckStats(total=4, not_visited=4, passed=0, unmarked=0),
+            reviews=[],
+        )
+        empty = CheckReport(
+            check_type=checked.check_type,
+            query=checked.query,
+            stats=CheckStats(total=0, not_visited=0, passed=0, unmarked=0),
+            reviews=[],
+        )
+        self.assertEqual(_no_visit_points(checked), -15)
+        self.assertEqual(_no_visit_points(empty), 0)
+        shown = format_check_report(empty)
+        self.assertIn("Первоход", shown)
+        self.assertIn("0 проверок", shown)
+        self.assertIn("0 был 🟢", shown)
+        self.assertIn("0 не был ⚪️", shown)
 
     def test_who_is_this_links_telegram_when_available(self) -> None:
         result = build_rating(
@@ -262,7 +309,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-        self.assertIn("<b>Рейтинг 95%</b> 🟡", result)
+        self.assertIn("<b>Рейтинг 85%</b> 🟡", result)
 
     def test_contacts_over_five_are_collapsed_for_display(self) -> None:
         names = [f"Имя {index}" for index in range(1, 8)]
@@ -435,7 +482,7 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             reviews=[ModelReview(date="01.01.2026", category="Гемор", text="долго рассказывал")],
         )
         harmless_result = build_rating(harmless, _evidence())
-        self.assertIn("<b>Рейтинг 95%</b> 🟡", harmless_result)
+        self.assertIn("<b>Рейтинг 85%</b> 🟡", harmless_result)
         self.assertNotIn("рейтинг обнулён", harmless_result)
 
     def test_similar_review_zeroes_rating_and_negation_does_not(self) -> None:
