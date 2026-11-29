@@ -9,6 +9,7 @@ import re
 import secrets
 import socket
 from collections import OrderedDict
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -122,6 +123,8 @@ MODEL_VIDEO_TEXT = (
 )
 
 MODEL_PAYMENT_TEXT = "Заявка с видеокружком отправлена на проверку."
+
+CONTACT_IMAGE_PATH = Path(__file__).resolve().parent / "assets" / "contact.jpg"
 
 MAX_ACTIVE_CONTEXTS = 50
 
@@ -903,8 +906,9 @@ async def _send_branded_message(
     caption: str,
     reply_markup: Any,
     parse_mode: str | None = None,
+    image_path: Path | None = None,
 ) -> None:
-    image_path = settings.welcome_image_path
+    image_path = settings.welcome_image_path if image_path is None else image_path
     if image_path.is_file():
         stat = image_path.stat()
         if stat.st_size > 0:
@@ -1417,6 +1421,7 @@ async def cb_check_subscription(
 async def cb_authorize(
     callback: CallbackQuery,
     state: FSMContext,
+    settings: Settings,
     access_repository: AccessRepository,
 ) -> None:
     access = access_repository.get_user(callback.from_user.id)
@@ -1426,9 +1431,12 @@ async def cb_authorize(
     await state.set_state(OnboardingStates.waiting_contact)
     await callback.answer()
     if callback.message:
-        await callback.message.answer(
+        await _send_branded_message(
+            callback.message,
+            settings,
             CONTACT_TEXT,
-            reply_markup=contact_keyboard(),
+            contact_keyboard(),
+            image_path=CONTACT_IMAGE_PATH,
         )
 
 
