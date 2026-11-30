@@ -125,6 +125,7 @@ MODEL_VIDEO_TEXT = (
 MODEL_PAYMENT_TEXT = "Заявка с видеокружком отправлена на проверку."
 
 CONTACT_IMAGE_PATH = Path(__file__).resolve().parent / "assets" / "contact.jpg"
+TARIFF_VIDEO_PATH = Path(__file__).resolve().parent / "assets" / "tariff.mp4"
 
 MAX_ACTIVE_CONTEXTS = 50
 
@@ -1647,14 +1648,19 @@ async def handle_model_video_note(
     )
     await state.clear()
     await message.answer(MODEL_PAYMENT_TEXT)
-    await message.answer(
-        tariff_offer_text("model", message.from_user.id),
+    await message.answer_video(
+        FSInputFile(TARIFF_VIDEO_PATH),
+        caption=tariff_offer_text("model", message.from_user.id),
         reply_markup=tariff_keyboard(
             "model",
             message.from_user.id,
             settings.admin_contact_url,
         ),
         parse_mode="HTML",
+        supports_streaming=True,
+        width=720,
+        height=1280,
+        duration=230,
     )
 
 
