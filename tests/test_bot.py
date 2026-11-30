@@ -922,6 +922,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 bot_module.WELCOME_TEXT,
                 model_message.answer.await_args_list[1].args[0],
             )
+            posts = [
+                call
+                for call in model_message.answer.await_args_list
+                if call.args and call.args[0] == "https://presidentmodel.io/nomer/"
+            ]
+            self.assertEqual(len(posts), 1)
+            self.assertFalse(posts[0].kwargs["link_preview_options"].is_disabled)
             repository.close()
 
     async def test_fast_check_awaits_background_record_resolution(self) -> None:

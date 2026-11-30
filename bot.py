@@ -123,6 +123,7 @@ MODEL_VIDEO_TEXT = (
 )
 
 MODEL_PAYMENT_TEXT = "Заявка с видеокружком отправлена на проверку."
+ENTRY_POST_URL = "https://presidentmodel.io/nomer/"
 
 CONTACT_IMAGE_PATH = Path(__file__).resolve().parent / "assets" / "contact.jpg"
 TARIFF_VIDEO_PATH = Path(__file__).resolve().parent / "assets" / "tariff.mp4"
@@ -1720,6 +1721,14 @@ async def _finish_onboarding(
             message.from_user.id,
         ),
         access=_menu_access(access_repository, message.from_user.id),
+    )
+    await message.answer(
+        ENTRY_POST_URL,
+        link_preview_options=LinkPreviewOptions(
+            is_disabled=False,
+            url=ENTRY_POST_URL,
+            prefer_large_media=True,
+        ),
     )
 
 
