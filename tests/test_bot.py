@@ -808,8 +808,11 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             buttons = circle.answer.await_args.kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
                 [row[0].text for row in buttons],
-                ["Промо", "Лайт", "Про", "Ввести ключ"],
+                ["Промо", "Лайт", "Про 🔥", "Ввести ключ"],
             )
+            self.assertIsNone(buttons[0][0].style)
+            self.assertEqual(buttons[1][0].style, "danger")
+            self.assertEqual(buttons[2][0].style, "success")
             group_text = circle.bot.edit_message_text.await_args.args[0]
             self.assertNotIn("/genkey", group_text)
             self.assertNotIn("Бизнес", group_text)
@@ -851,7 +854,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             agency_buttons = callback.message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
                 [row[0].text for row in agency_buttons],
-                ["Промо", "Лайт", "Про", "Бизнес", "Ввести ключ"],
+                ["Промо", "Лайт", "Про 🔥", "Бизнес", "Ввести ключ"],
             )
             agency_keys = callback.bot.edit_message_text.await_args.args[0]
             self.assertNotIn("/genkey", agency_keys)

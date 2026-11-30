@@ -24,8 +24,12 @@ TARIFF_QUOTAS = {
 _TARIFF_BUTTONS = {
     "PROMO": "Промо",
     "LITE": "Лайт",
-    "PRO": "Про",
+    "PRO": "Про 🔥",
     "BUSINESS": "Бизнес",
+}
+_TARIFF_BUTTON_STYLES = {
+    "LITE": "danger",
+    "PRO": "success",
 }
 
 
@@ -223,15 +227,14 @@ def tariff_keyboard(
     plans = ["PROMO", "LITE", "PRO"]
     if role == "agency":
         plans.append("BUSINESS")
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=_TARIFF_BUTTONS[plan],
-                url=admin_draft_url(admin_url, tariff_draft(plan, telegram_id)),
-            )
-        ]
-        for plan in plans
-    ]
+    rows = []
+    for plan in plans:
+        button = InlineKeyboardButton(
+            text=_TARIFF_BUTTONS[plan],
+            url=admin_draft_url(admin_url, tariff_draft(plan, telegram_id)),
+            style=_TARIFF_BUTTON_STYLES.get(plan),
+        )
+        rows.append([button])
     rows.append(
         [
             InlineKeyboardButton(
