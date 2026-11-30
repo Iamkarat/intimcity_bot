@@ -1654,6 +1654,7 @@ async def handle_model_video_note(
             message.from_user.id,
             settings.admin_contact_url,
         ),
+        parse_mode="HTML",
     )
 
 

@@ -798,8 +798,13 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repository.get_user(777003).video_note_file_id, "video-note-1")
             replies = [call.args[0] for call in circle.answer.await_args_list]
             self.assertEqual(replies[0], "Заявка с видеокружком отправлена на проверку.")
+            self.assertIn("Только для новых пользователей", replies[1])
+            self.assertIn("подписки LITE", replies[1])
+            self.assertIn("по работе с гостем", replies[1])
             self.assertIn("СБП", replies[1])
             self.assertNotIn("BUSINESS", replies[1])
+            self.assertNotIn("LITae", replies[1])
+            self.assertNotIn("раьоте", replies[1])
             buttons = circle.answer.await_args.kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
                 [row[0].text for row in buttons],
