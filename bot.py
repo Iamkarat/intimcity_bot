@@ -1590,13 +1590,18 @@ async def cb_role_agency(
         _plans_for_role("agency"),
     )
     if callback.message:
-        await callback.message.answer(
-            tariff_offer_text("agency", callback.from_user.id),
+        await callback.message.answer_video(
+            FSInputFile(TARIFF_VIDEO_PATH),
+            caption=tariff_offer_text("agency", callback.from_user.id),
             reply_markup=tariff_keyboard(
                 "agency",
                 callback.from_user.id,
                 settings.admin_contact_url,
             ),
+            supports_streaming=True,
+            width=720,
+            height=1280,
+            duration=230,
         )
 
 

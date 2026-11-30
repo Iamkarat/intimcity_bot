@@ -849,14 +849,17 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             callback.bot.send_message = AsyncMock()
             callback.message = MagicMock()
             callback.message.answer = AsyncMock()
+            callback.message.answer_video = AsyncMock()
             await bot_module.cb_role_agency(
                 callback, self.state, settings, repository
             )
             self.assertEqual(repository.get_user(777004).role, "agency")
-            agency_offer = callback.message.answer.await_args_list[0].args[0]
+            agency_video = callback.message.answer_video.await_args
+            self.assertTrue(str(agency_video.args[0].path).endswith("assets/tariff.mp4"))
+            agency_offer = agency_video.kwargs["caption"]
             self.assertIn("криптоперевод", agency_offer)
             self.assertNotIn("СБП", agency_offer)
-            agency_buttons = callback.message.answer.await_args_list[0].kwargs["reply_markup"].inline_keyboard
+            agency_buttons = agency_video.kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
                 [row[0].text for row in agency_buttons],
                 ["Промо", "Лайт", "Про 🔥", "Бизнес", "Ввести ключ"],
