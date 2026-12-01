@@ -2247,7 +2247,6 @@ async def cb_waiting_list(
         await callback.message.answer(
             "✅ Контакт добавлен в лист ожидания.\n\n"
             "Отметьте статус в течение 3 часов, иначе новые проверки остановятся.",
-            reply_markup=main_menu_keyboard(),
         )
         await _sync_bottom_menu(
             callback.message,

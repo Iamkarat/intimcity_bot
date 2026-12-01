@@ -1465,9 +1465,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             await bot_module.cb_waiting_list(callback, self.active_checks, repository)
             confirmation = callback.message.answer.await_args_list[0]
             self.assertIn("добавлен в лист ожидания", confirmation.args[0])
-            button = confirmation.kwargs["reply_markup"].inline_keyboard[0][0]
-            self.assertEqual(button.text, "Новый гость")
-            self.assertEqual(button.callback_data, "check:phone")
+            self.assertIsNone(confirmation.kwargs.get("reply_markup"))
             refreshed = callback.message.answer.await_args_list[1].kwargs["reply_markup"]
             self.assertEqual(refreshed.keyboard[0][0].text, "Новый гость")
             self.assertEqual(refreshed.keyboard[0][0].style, "success")
