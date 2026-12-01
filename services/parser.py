@@ -128,6 +128,12 @@ def _plural_ru(count: int, form1: str, form2: str, form5: str) -> str:
     return form5
 
 
+def _locked_gemor_line(count: int) -> str:
+    word = _plural_ru(count, "гемор", "гемора", "геморов")
+    verb = "Найден" if word == "гемор" else "Найдено"
+    return f"{verb} {count} {word} ❌ (доступно в подписке PRO)"
+
+
 def _parse_probivka_row(row_text: str) -> tuple[str, int, dict[str, int]]:
     """Parse a single date line from #tblusersprobivka."""
     normalized = " ".join(row_text.replace("\xa0", " ").split())
@@ -395,6 +401,7 @@ def format_check_report(
     applied_status_note: str | None = None,
     *,
     for_display: bool = True,
+    mask_gemor_comments: bool = False,
 ) -> str:
     """Format parsed CheckReport in compact date-history + totals + reviews style."""
     if not report.history_available:
@@ -468,7 +475,13 @@ def format_check_report(
         summary_lines.append(f"{stats.virt} вирт 💻")
     sections.append("\n".join(summary_lines))
 
-    if not report.reviews:
+    if mask_gemor_comments and for_display:
+        gemor_count = stats.gemor or len(report.reviews)
+        if gemor_count > 0:
+            sections.append(_locked_gemor_line(gemor_count))
+        else:
+            sections.append("Геморы не найдены ✅")
+    elif not report.reviews:
         sections.append("Геморы не найдены ✅" if for_display else "Геморы не найдены")
     else:
         review_lines: list[str] = [

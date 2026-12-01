@@ -1226,6 +1226,11 @@ async def _execute_check(
         }
     )
 
+    lite_plan = False
+    if access_repository is not None and message.from_user:
+        billing = access_repository.billing_account(message.from_user.id)
+        lite_plan = billing is not None and billing.plan == "LITE"
+
     city_failed = report is None and city_error is not None
     if city_failed and recovery is not None:
         await recovery.note_outage(message.chat.id)
@@ -1239,7 +1244,7 @@ async def _execute_check(
             history_available=False,
         )
         before_ids = set()
-        formatted = format_check_report(report)
+        formatted = format_check_report(report, mask_gemor_comments=lite_plan)
         if not usable_void:
             await status_msg.edit_text(
                 formatted,
@@ -1252,14 +1257,10 @@ async def _execute_check(
             or "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
         )
     else:
-        formatted = format_check_report(report)
+        formatted = format_check_report(report, mask_gemor_comments=lite_plan)
 
     analysis_text = None
-    show_verdict = True
-    if access_repository is not None and message.from_user:
-        payer = access_repository.billing_account(message.from_user.id)
-        if payer is not None and payer.plan == "LITE":
-            show_verdict = False
+    show_verdict = not lite_plan
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
         analysis_text = await gpt_analyzer.analyze(
             report,
@@ -1275,7 +1276,7 @@ async def _execute_check(
         parse_mode = "HTML"
     elif report is not None and city_error is None:
         parse_mode = None
-        formatted = format_check_report(report)
+        formatted = format_check_report(report, mask_gemor_comments=lite_plan)
     else:
         parse_mode = "HTML" if lookup_text is not None and analysis_text else None
 

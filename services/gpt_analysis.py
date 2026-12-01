@@ -1166,7 +1166,20 @@ def build_rating(
         "",
         f"{emoji_html('conclusion', custom_emoji_ids)} <b>Вывод</b>",
     ]
-    if not report.history_available:
+    if not show_verdict:
+        conclusion.extend(
+            [
+                "",
+                "????? (доступно в подписке PRO)",
+                "",
+                "<b>Рекомендации</b>",
+                "??? (доступно в подписке PRO)",
+                "",
+                "<b>Рейтинг ??%</b> (доступно в подписке PRO)",
+                who_is_this,
+            ]
+        )
+    elif not report.history_available:
         conclusion.extend(
             [
                 "",
@@ -1176,15 +1189,6 @@ def build_rating(
         if show_verdict:
             conclusion.extend(["", "<b>Рейтинг не рассчитан.</b>"])
         conclusion.append(who_is_this)
-    elif not show_verdict:
-        conclusion.extend(
-            [
-                "",
-                f"<i>{esc(analysis)}</i>",
-                "",
-                who_is_this,
-            ]
-        )
     else:
         comment, recommendations = _verdict(score)
         conclusion.extend(comment)

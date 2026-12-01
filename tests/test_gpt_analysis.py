@@ -116,9 +116,12 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Банк:</b>", card)
         self.assertIn("Пробивался PRESIDENT SCORE", card)
         self.assertIn("Кто это ?", card)
-        self.assertNotIn("Рекомендации", card)
-        self.assertNotIn("Рейтинг", card)
+        self.assertIn("????? (доступно в подписке PRO)", card)
+        self.assertIn("<b>Рекомендации</b>", card)
+        self.assertIn("??? (доступно в подписке PRO)", card)
+        self.assertIn("<b>Рейтинг ??%</b> (доступно в подписке PRO)", card)
         self.assertNotIn("Президент рекомендует", card)
+        self.assertNotIn("Рекомендация президента", card)
 
     def test_serious_gemor_reduces_rating_to_zero(self) -> None:
         report = self._report(serious_review=True)

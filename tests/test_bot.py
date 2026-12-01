@@ -136,6 +136,9 @@ class TestParserAndFormatting(unittest.TestCase):
             "21.11.2026 Тушит бычки об женщин"
         )
         self.assertEqual(text, expected)
+        locked = format_check_report(report, mask_gemor_comments=True)
+        self.assertIn("Найден 1 гемор ❌ (доступно в подписке PRO)", locked)
+        self.assertNotIn("Тушит бычки", locked)
 
     def test_no_double_counting_your_check_annotation(self) -> None:
         payload = {
