@@ -925,10 +925,16 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             posts = [
                 call
                 for call in model_message.answer.await_args_list
-                if call.args and call.args[0] == "https://presidentmodel.io/nomer/"
+                if call.args and "https://presidentmodel.io/nomer/" in call.args[0]
             ]
             self.assertEqual(len(posts), 1)
+            self.assertIn("Гость пишет в Telegram, а номера у вас ещё нет?", posts[0].args[0])
             self.assertFalse(posts[0].kwargs["link_preview_options"].is_disabled)
+            button = posts[0].kwargs["reply_markup"].inline_keyboard[0][0]
+            self.assertEqual(button.text, "ЧИТАТЬ СТАТЬЮ")
+            self.assertEqual(button.url, "https://presidentmodel.io/nomer/")
+            self.assertEqual(button.style, "primary")
+            self.assertEqual(len(posts[0].kwargs["reply_markup"].inline_keyboard), 1)
             repository.close()
 
     async def test_fast_check_awaits_background_record_resolution(self) -> None:

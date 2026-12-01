@@ -33,6 +33,20 @@ _TARIFF_BUTTON_STYLES = {
 }
 
 
+def entry_post_keyboard(url: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="ЧИТАТЬ СТАТЬЮ",
+                    url=url,
+                    style="primary",
+                )
+            ]
+        ]
+    )
+
+
 def intro_keyboard(
     channel_url: str = "https://t.me/+sKrL8ukXGHViMjQy",
 ) -> InlineKeyboardMarkup:

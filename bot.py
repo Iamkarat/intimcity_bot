@@ -46,6 +46,7 @@ from keyboards import (
     premium_amount_keyboard,
     result_keyboard,
     role_keyboard,
+    entry_post_keyboard,
     support_link_keyboard,
     tariff_keyboard,
     tariff_offer_text,
@@ -124,6 +125,11 @@ MODEL_VIDEO_TEXT = (
 
 MODEL_PAYMENT_TEXT = "Заявка с видеокружком отправлена на проверку."
 ENTRY_POST_URL = "https://presidentmodel.io/nomer/"
+ENTRY_POST_TEXT = (
+    "Гость пишет в Telegram, а номера у вас ещё нет? "
+    "Читай статью - как попросить его, чтобы проверить гостя в PRESIDENT SCORE.\n"
+    f"{ENTRY_POST_URL}"
+)
 
 CONTACT_IMAGE_PATH = Path(__file__).resolve().parent / "assets" / "contact.jpg"
 TARIFF_VIDEO_PATH = Path(__file__).resolve().parent / "assets" / "tariff.mp4"
@@ -1723,7 +1729,8 @@ async def _finish_onboarding(
         access=_menu_access(access_repository, message.from_user.id),
     )
     await message.answer(
-        ENTRY_POST_URL,
+        ENTRY_POST_TEXT,
+        reply_markup=entry_post_keyboard(ENTRY_POST_URL),
         link_preview_options=LinkPreviewOptions(
             is_disabled=False,
             url=ENTRY_POST_URL,
