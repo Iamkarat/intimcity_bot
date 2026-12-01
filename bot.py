@@ -1605,6 +1605,7 @@ async def cb_role_agency(
                 callback.from_user.id,
                 settings.admin_contact_url,
             ),
+            parse_mode="HTML",
             supports_streaming=True,
             width=720,
             height=1280,

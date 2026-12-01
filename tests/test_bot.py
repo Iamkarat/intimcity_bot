@@ -806,7 +806,9 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Только для новых пользователей", caption)
             self.assertIn("подписки LITE", caption)
             self.assertIn("по работе с гостем", caption)
+            self.assertIn("комментариям в геморах", caption)
             self.assertIn("СБП", caption)
+            self.assertEqual(caption.count("<blockquote>"), 3)
             self.assertNotIn("BUSINESS", caption)
             self.assertNotIn("LITae", caption)
             self.assertNotIn("раьоте", caption)
@@ -857,7 +859,10 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             agency_video = callback.message.answer_video.await_args
             self.assertTrue(str(agency_video.args[0].path).endswith("assets/tariff.mp4"))
             agency_offer = agency_video.kwargs["caption"]
+            self.assertEqual(agency_video.kwargs["parse_mode"], "HTML")
             self.assertIn("криптоперевод", agency_offer)
+            self.assertIn("<blockquote>", agency_offer)
+            self.assertIn("BUSINESS", agency_offer)
             self.assertNotIn("СБП", agency_offer)
             agency_buttons = agency_video.kwargs["reply_markup"].inline_keyboard
             self.assertEqual(
