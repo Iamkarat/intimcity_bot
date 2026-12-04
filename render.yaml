@@ -1,0 +1,45 @@
+services:
+  - type: worker
+    name: intimcity-bot
+    runtime: docker
+    plan: standard
+    region: frankfurt
+    branch: master
+    dockerCommand: python bot.py
+    disk:
+      name: intimcity-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: SESSION_DIR
+        value: /data
+      - key: BOT_TOKEN
+        sync: false
+      - key: ALLOWED_USER_IDS
+        sync: false
+      - key: VOID_API_TOKEN
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-5-mini
+      - key: REQUIRED_CHANNEL_ID
+        value: "-1004454074483"
+      - key: REQUIRED_CHANNEL_URL
+        value: https://t.me/+sKrL8ukXGHViMjQy
+      - key: ADMIN_CONTACT_URL
+        value: https://t.me/Video_lifeee
+      - key: ADMIN_NOTIFICATIONS_CHAT_ID
+        sync: false
+      - key: GOOGLE_SPREADSHEET_ID
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON_B64
+        sync: false
+      - key: INTIMCITY_LOGIN
+        sync: false
+      - key: INTIMCITY_PASSWORD
+        sync: false
+      - key: INTIMCITY_URL
+        value: https://rlc.intimcity.cards/blacklist/probiv
+      - key: INTIMCITY_HEADLESS
+        value: "true"
