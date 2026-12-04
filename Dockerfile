@@ -20,4 +20,7 @@ COPY bot.py config.py keyboards.py states.py ./
 COPY services ./services
 COPY assets ./assets
 
+RUN mkdir -p /data
+COPY seed_data/ /data/
+
 CMD ["python", "bot.py"]
