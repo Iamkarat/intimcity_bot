@@ -1,0 +1,99 @@
+{
+  "cookies": [
+    {
+      "name": "tg_offer",
+      "value": "%7B%22show_time%22%3A1796170646000%2C%22counter%22%3A11%2C%22block%22%3A0%2C%22subscribe%22%3A0%7D",
+      "domain": ".intimcity.fit",
+      "path": "/blacklist",
+      "expires": 1796964678.400254,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "PHPSESSID",
+      "value": "e7dfd88f8e6b46ee0d6ff969908a4f33",
+      "domain": ".intimcity.fit",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": true,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "cookieuser",
+      "value": "1immv46uib",
+      "domain": ".intimcity.fit",
+      "path": "/",
+      "expires": 1827613183.723309,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "pi",
+      "value": "0PY4SJvrZZFQsGoKsSEKvnZE96Sl9AaPv9cALDDh8UKY8B4V/HwisBi0lmabU30HvU/M8axQjLD4gkzEhOf7JBJQeMw=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830637196.457512,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://intimcity.fit",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "i",
+      "value": "z7VH9IjCSq9+feBZK1L5pbjGyaipBzmez0wXptpnFdG9O0IgoczyuxKnI1QIyQHaUts7RMkedu+8mRhkr5Emm0qvkXc=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830637196.457607,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yandexuid",
+      "value": "9938271991796077196",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830637196.458091,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    },
+    {
+      "name": "yashr",
+      "value": "5211214261796077196",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1827613196,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "None",
+      "partitionKey": "https://intimcity.fit",
+      "_crHasCrossSiteAncestor": true
+    },
+    {
+      "name": "tg_offer",
+      "value": "%7B%22show_time%22%3A1796170646000%2C%22counter%22%3A11%2C%22block%22%3A0%2C%22subscribe%22%3A0%7D",
+      "domain": ".intimcity.fit",
+      "path": "/",
+      "expires": 1796964682.010063,
+      "httpOnly": false,
+      "secure": false,
+      "sameSite": "Lax"
+    },
+    {
+      "name": "_yasc",
+      "value": "UQfXZPiLOK3oYHgBt72HkJ4YmlJCv0n4puwaJPMY5o6Zm80JCLoQG23NsBKZDT8DcdzJK5c=",
+      "domain": ".yandex.ru",
+      "path": "/",
+      "expires": 1830919887.219179,
+      "httpOnly": false,
+      "secure": true,
+      "sameSite": "None"
+    }
+  ],
+  "origins": []
+}
