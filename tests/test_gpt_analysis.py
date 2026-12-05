@@ -62,6 +62,39 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def _sent_payload(self, model: str) -> dict:
+        sent: dict = {}
+
+        class _Response:
+            status = 200
+
+            async def json(self, content_type=None):
+                return {"choices": [{"message": {"content": "{}"}}]}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class _Session:
+            def post(self, url, headers=None, json=None, timeout=None):
+                sent.update(json)
+                return _Response()
+
+        analyzer = GPTAnalyzer("secret", model)
+        analyzer._session_for = AsyncMock(return_value=_Session())
+        await analyzer._request("report", "void")
+        return sent
+
+    async def test_gpt5_request_uses_minimal_reasoning(self) -> None:
+        payload = await self._sent_payload("gpt-5-mini")
+        self.assertEqual(payload["reasoning_effort"], "minimal")
+
+    async def test_non_reasoning_model_request_has_no_effort(self) -> None:
+        payload = await self._sent_payload("gpt-4.1-mini")
+        self.assertNotIn("reasoning_effort", payload)
+
     async def test_analyzer_formats_compact_card_and_rating(self) -> None:
         requester = AsyncMock(return_value=_evidence(
             summary=(

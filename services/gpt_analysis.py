@@ -1214,9 +1214,11 @@ class GPTAnalyzer:
         api_key: str,
         model: str = "gpt-5-mini",
         requester: Any | None = None,
+        reasoning_effort: str = "minimal",
     ) -> None:
         self._api_key = api_key.strip()
         self._model = model.strip() or "gpt-5-mini"
+        self._reasoning_effort = reasoning_effort.strip().lower()
         self._requester = requester
         self._custom_emoji_ids: dict[str, str] = {}
         self._session: aiohttp.ClientSession | None = None
@@ -1254,6 +1256,13 @@ class GPTAnalyzer:
                 "json_schema": RESPONSE_SCHEMA,
             },
         }
+        # Only gpt-5 reasoning models accept "minimal"; others reject the request.
+        if (
+            self._reasoning_effort
+            and self._model.startswith("gpt-5")
+            and not self._model.startswith("gpt-5-chat")
+        ):
+            payload["reasoning_effort"] = self._reasoning_effort
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",

@@ -772,6 +772,7 @@ class IntimCityService:
         await result_page.wait_for_function(
             """(stopMarkers) => {
                 if (document.getElementById('tblusersprobivka')) return true;
+                if (!document.body) return false;
                 const text = (document.body.innerText || '');
                 if (text.includes('Поиск в списке проверявшихся') || text.includes('Поиск в списке геморов')) {
                     return true;

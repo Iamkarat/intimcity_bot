@@ -2921,7 +2921,11 @@ async def run_bot(settings: Settings) -> None:
         settings.google_service_account_json_b64,
     )
     secondary_lookup = VoidLookup(settings.void_api_token)
-    gpt_analyzer = GPTAnalyzer(settings.openai_api_key, settings.openai_model)
+    gpt_analyzer = GPTAnalyzer(
+        settings.openai_api_key,
+        settings.openai_model,
+        reasoning_effort=settings.openai_reasoning_effort,
+    )
     dp.message.middleware(middleware)
     dp.callback_query.middleware(middleware)
     dp.include_router(router)
