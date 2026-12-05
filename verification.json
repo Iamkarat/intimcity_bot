@@ -1,9 +1,7 @@
 {
-  "python": "3.12.16",
-  "tests_run": 103,
-  "tests_passed": 103,
-  "external_api_mocked": true,
-  "live_openai_benchmark": false,
-  "benchmark_blocker": "OPENAI_API_KEY is not available in sandbox",
-  "production_modified": false
+  "tests_run": 108,
+  "tests_passed": 108,
+  "external_requests_mocked": true,
+  "live_intimcity_benchmark": false,
+  "production_changed_this_iteration": false
 }

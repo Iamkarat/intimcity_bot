@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+from time import perf_counter
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -307,7 +308,37 @@ class IntimCityService:
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
-        self._stage = ""
+        self._stage_name = ""
+        self._stage_started = perf_counter()
+
+    @property
+    def _stage(self) -> str:
+        return getattr(self, "_stage_name", "")
+
+    @_stage.setter
+    def _stage(self, value: str) -> None:
+        now = perf_counter()
+        if getattr(self, "_stage_name", ""):
+            logger.info("IntimCity stage=%s duration_ms=%d", self._stage_name,
+                        int((now - self._stage_started) * 1000))
+        self._stage_name = value
+        self._stage_started = now
+
+    async def _recover_check_page_locked(self) -> None:
+        """Recover a failed tab without discarding a healthy browser/session."""
+        if (self._browser is not None and self._browser.is_connected()
+                and self._context is not None):
+            old_page = self._page
+            self._page = await self._context.new_page()
+            if old_page is not None:
+                try:
+                    await old_page.close()
+                except PlaywrightError:
+                    pass
+            logger.info("IntimCity recovery=tab session_preserved=true")
+        else:
+            await self._close_browser_locked()
+            logger.info("IntimCity recovery=browser")
 
     async def start(self) -> None:
         async with self._lock:
@@ -982,30 +1013,35 @@ class IntimCityService:
                     raise IntimCityError(str(exc)) from exc
                 except PlaywrightTimeoutError as exc:
                     stage = self._stage or "неизвестно"
-                    page_url = self._page.url if self._page is not None else ""
-                    logger.warning(
-                        "IntimCity check timed out at stage %r (url=%s, attempt=%d): %s",
-                        stage,
-                        page_url,
-                        attempt + 1,
-                        exc,
-                    )
-                    await self._close_browser_locked()
+                    logger.warning("IntimCity timeout stage=%s attempt=%d error_type=%s",
+                                   stage, attempt + 1, type(exc).__name__)
+                    # A slow result is not evidence of a broken browser. Keep the session.
                     # Не ретраим таймаут — лучше быстро отдать VOID/ПЕРВАХОД.
                     raise IntimCityTimeoutError(
                         f"Сервис не ответил в установленный таймаут.\n"
                         f"Этап: {stage}"
                     ) from exc
                 except PlaywrightError as exc:
-                    await self._close_browser_locked()
-                    if attempt == 1:
+                    message = str(exc).lower()
+                    reason = ("navigation" if any(token in message for token in (
+                        "execution context was destroyed", "interrupted by another navigation",
+                        "cannot find context")) else "closed" if "closed" in message else "other")
+                    logger.warning("IntimCity error stage=%s reason=%s attempt=%d error_type=%s",
+                                   self._stage, reason, attempt + 1, type(exc).__name__)
+                    # Never automatically replay a search after submission.
+                    pre_submit = self._stage in {
+                        "запуск браузера", "открытие страницы пробивки",
+                        "вход в личный кабинет", "форма проверки", "подготовка запроса",
+                    }
+                    if attempt == 1 or not pre_submit:
                         raise IntimCityError(
-                            "Потеряно соединение. Попробуйте ещё раз."
+                            "Ошибка загрузки страницы проверки. Попробуйте ещё раз."
                         ) from exc
-                    logger.warning("Recovering Playwright browser after error.")
+                    await self._recover_check_page_locked()
 
             raise IntimCityError("Не удалось завершить проверку.")
         finally:
+            self._stage = ""
             self._lock.release()
 
     async def probe_search(self) -> bool:
@@ -1171,6 +1207,7 @@ class IntimCityService:
             submit_loc = page.locator(field.submit_selector).first
             await input_loc.wait_for(state="visible")
 
+        self._stage = "подготовка запроса"
         before_rows = await self._read_probiv_table_rows_locked(page)
         before_ids = {r["id"] for r in before_rows}
         await input_loc.fill(query_value)
@@ -1235,6 +1272,7 @@ class IntimCityService:
 
             self._stage = "ожидание данных результата"
             payload = await self._wait_and_extract_searchn_payload(result_page)
+            self._stage = "проверка полноты и разбор результата"
             stats, reviews = parse_check_result(payload)
         finally:
             try:
