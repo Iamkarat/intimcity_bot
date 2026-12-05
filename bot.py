@@ -582,15 +582,46 @@ async def _answer_tariff_required(
     )
 
 
+_SERVICE_IDS: dict[int, list[int]] = {}
+_MENU_CARRIER: dict[int, int] = {}
+
+
+def _remember_service(chat_id: int, message_id: Any) -> None:
+    if not isinstance(message_id, int):
+        return
+    bucket = _SERVICE_IDS.setdefault(chat_id, [])
+    if message_id not in bucket:
+        bucket.append(message_id)
+
+
+async def _clear_service_messages(bot: Bot, chat_id: int) -> None:
+    """Drop menu replies and other dialog lines. Report cards are not in this list."""
+    for message_id in _SERVICE_IDS.pop(chat_id, []):
+        await _delete_chat_message(bot, chat_id, message_id)
+
+
+async def _drop_later(bot: Bot, chat_id: int, message_id: int, delay: float = 6) -> None:
+    await asyncio.sleep(delay)
+    await _delete_chat_message(bot, chat_id, message_id)
+
+
 async def _publish_bottom_menu(target: Message, waiting_count: int) -> None:
-    """Install the bottom menu on a message that stays in the chat."""
+    """Refresh the bottom menu and remove the previous invisible carrier."""
     menu = bottom_menu_keyboard(waiting_count)
+    chat_id = getattr(getattr(target, "chat", None), "id", None)
+    bot = getattr(target, "bot", None)
+    previous = _MENU_CARRIER.get(chat_id) if isinstance(chat_id, int) else None
     for carrier in ("\u2060", "·"):
         try:
-            await target.answer(carrier, reply_markup=menu)
-            return
+            sent = await target.answer(carrier, reply_markup=menu)
         except TelegramBadRequest:
             continue
+        new_id = getattr(sent, "message_id", None)
+        if isinstance(chat_id, int) and isinstance(new_id, int):
+            _MENU_CARRIER[chat_id] = new_id
+            if previous is not None and previous != new_id and bot is not None:
+                await _delete_chat_message(bot, chat_id, previous)
+        return
 
 
 async def _await_if_needed(outcome: Any) -> None:
@@ -896,10 +927,44 @@ def format_combined_report(
     intimcity_text: str,
     analysis_text: str | None = None,
 ) -> str:
-    sections = [html.escape(hide_source_name(intimcity_text))]
-    if analysis_text:
-        sections.append(hide_source_name(analysis_text))
-    return "\n\n".join(sections)
+    history = html.escape(hide_source_name(intimcity_text))
+    if not analysis_text:
+        return history
+    return "\n\n".join((hide_source_name(analysis_text), history))
+
+
+_ASSEMBLY_FRAMES = (
+    "⏳ Собираю ваш отчёт",
+    "⏳ Собираю ваш отчёт.",
+    "⏳ Собираю ваш отчёт..",
+    "⏳ Собираю ваш отчёт...",
+)
+
+
+def _assembling_report(history: str, frame: str) -> str:
+    return f"{frame}\n\n{html.escape(hide_source_name(history))}"
+
+
+async def _pulse_assembly(status_msg: Message, history: str, stop: asyncio.Event) -> None:
+    """Keep one waiting line above the ready part of the report until analysis arrives."""
+    step = 0
+    while not stop.is_set():
+        text = _assembling_report(history, _ASSEMBLY_FRAMES[step % len(_ASSEMBLY_FRAMES)])
+        if len(text) > 4000:
+            return
+        try:
+            await status_msg.edit_text(
+                text,
+                parse_mode="HTML",
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+        except TelegramBadRequest:
+            return
+        step += 1
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1.2)
+        except (TimeoutError, asyncio.TimeoutError):
+            continue
 
 
 def format_status_preview(status: RecordStatus, comment: str) -> str:
@@ -1192,6 +1257,8 @@ async def _execute_check(
             return
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
+    if message.bot is not None and isinstance(getattr(message.chat, "id", None), int):
+        await _clear_service_messages(message.bot, message.chat.id)
 
     lookup_text = None
     report: CheckReport | None = None
@@ -1295,26 +1362,21 @@ async def _execute_check(
     analysis_text = None
     show_verdict = not lite_plan
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
-        preview = formatted
-        preview_mode = None
-        if city_failed and usable_void:
-            preview = format_combined_report(formatted, lookup_text)
-            preview_mode = "HTML"
-        try:
-            await status_msg.edit_text(
-                preview,
-                parse_mode=preview_mode,
-                link_preview_options=NO_LINK_PREVIEW,
-            )
-        except TelegramBadRequest:
-            logger.info("check preview was not delivered")
-        gpt_started = time.perf_counter()
-        analysis_text = await gpt_analyzer.analyze(
-            report,
-            format_check_report(report, for_display=False),
-            lookup_text,
-            show_verdict=show_verdict,
+        assembly_stop = asyncio.Event()
+        assembly_task = asyncio.create_task(
+            _pulse_assembly(status_msg, formatted, assembly_stop)
         )
+        gpt_started = time.perf_counter()
+        try:
+            analysis_text = await gpt_analyzer.analyze(
+                report,
+                format_check_report(report, for_display=False),
+                lookup_text,
+                show_verdict=show_verdict,
+            )
+        finally:
+            assembly_stop.set()
+            await assembly_task
         gpt_ms = int((time.perf_counter() - gpt_started) * 1000)
     if lookup_text is not None and report is not None:
         second_source = analysis_text
@@ -2081,6 +2143,10 @@ async def handle_bottom_menu(
     """Bottom-menu buttons answer in place and leave the current input state."""
     text = (message.text or "").strip()
     user_id = message.from_user.id if message.from_user else 0
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    if message.bot is not None and isinstance(chat_id, int):
+        await _clear_service_messages(message.bot, chat_id)
+    await _delete_message(message)
     menu = bottom_menu_keyboard(_open_waiting_count(access_repository, user_id))
     if text == NEW_GUEST_MENU_BUTTON:
         if message.bot is not None and await _stop_for_waiting_list(
@@ -2093,18 +2159,22 @@ async def handle_bottom_menu(
         if state is not None:
             await state.clear()
             await state.set_state(CheckStates.waiting_phone)
-        await message.answer(
+        sent = await message.answer(
             "Введите номер телефона.",
             reply_markup=menu,
         )
+        if isinstance(chat_id, int):
+            _remember_service(chat_id, getattr(sent, "message_id", None))
         return
     if text.startswith(WAITING_MENU_PREFIX):
         items = access_repository.open_waiting_items(user_id) if user_id else []
         if not items:
-            await message.answer(
+            sent = await message.answer(
                 "В листе ожидания пока нет контактов",
                 reply_markup=menu,
             )
+            if isinstance(chat_id, int):
+                _remember_service(chat_id, getattr(sent, "message_id", None))
             return
         await _send_waiting_pack(
             message.bot,
@@ -2115,19 +2185,23 @@ async def handle_bottom_menu(
         await _sync_bottom_menu(message, access_repository, user_id)
         return
     if text == SUPPORT_MENU_BUTTON:
-        await message.answer(
+        sent = await message.answer(
             "Техподдержка",
             reply_markup=support_link_keyboard(),
         )
+        if isinstance(chat_id, int):
+            _remember_service(chat_id, getattr(sent, "message_id", None))
         return
     access = _menu_access(access_repository, user_id) if user_id else None
-    await message.answer(
+    sent = await message.answer(
         format_subscription_status(
             access,
             unlimited=access is None and user_id in settings.allowed_user_ids,
         ),
         reply_markup=menu,
     )
+    if isinstance(chat_id, int):
+        _remember_service(chat_id, getattr(sent, "message_id", None))
 
 
 @router.callback_query(F.data == "check:phone")
@@ -2493,7 +2567,15 @@ async def handle_status_comment_input(
         return
 
     await state.set_state(CheckStates.confirming_status)
-    await state.update_data(pending_comment=clean_comment)
+    comment_id = getattr(message, "message_id", None)
+    await state.update_data(
+        pending_comment=clean_comment,
+        **(
+            {"status_comment_id": comment_id}
+            if isinstance(comment_id, int)
+            else {}
+        ),
+    )
     sent = await message.answer(
         format_status_preview(status, clean_comment),
         reply_markup=confirm_status_keyboard(),
@@ -2727,7 +2809,14 @@ async def cb_confirm_save_status(
             seen.add(raw_id)
             await _delete_chat_message(bot, ctx.chat_id, raw_id)
     if not remaining:
-        await _delete_waiting_block(bot, ctx.chat_id)
+        _WAITING_PACK_IDS.pop(ctx.chat_id, None)
+        block_id = _WAITING_BLOCK_IDS.pop(ctx.chat_id, None)
+        if block_id is not None:
+            await _delete_chat_message(bot, ctx.chat_id, block_id)
+    await _clear_service_messages(bot, ctx.chat_id)
+    for raw_id in (flow.get("status_comment_id"),):
+        if isinstance(raw_id, int) and raw_id not in seen:
+            await _delete_chat_message(bot, ctx.chat_id, raw_id)
     notice = f"✅ Изменения сохранены.\n\n{hide_source_name(status_note)}"
     menu = (
         bottom_menu_keyboard(len(remaining))
@@ -2735,9 +2824,12 @@ async def cb_confirm_save_status(
         else None
     )
     if callback.message is not None:
-        await callback.message.answer(notice, reply_markup=menu)
+        sent = await callback.message.answer(notice, reply_markup=menu)
     else:
-        await bot.send_message(ctx.chat_id, notice, reply_markup=menu)
+        sent = await bot.send_message(ctx.chat_id, notice, reply_markup=menu)
+    notice_id = getattr(sent, "message_id", None)
+    if isinstance(notice_id, int):
+        _spawn(_drop_later(bot, ctx.chat_id, notice_id))
 
 
 @router.callback_query(F.data.startswith("prem:"))
