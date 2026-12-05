@@ -165,8 +165,6 @@ MANUAL_CHALLENGE_SELECTORS = (
     'input[name*="captcha" i]',
     'input[name*="2fa" i]',
     'input[name*="otp" i]',
-    'input[name*="code" i]',
-    'input[placeholder*="код" i]',
     "#cf-challenge-running",
 )
 
@@ -294,6 +292,13 @@ def select_unambiguous_record(
             return chosen["id"], False, chosen.get("href") or None
 
     return None, True, None
+
+
+def _safe_error_text(exc: BaseException) -> str:
+    """First line of an error with long digit runs masked, so phones never reach logs."""
+    first_line = (str(exc).strip().splitlines() or [""])[0]
+    masked = re.sub(r"\d{6,}", "#", first_line)[:200]
+    return f"{type(exc).__name__}: {masked}"
 
 
 class IntimCityService:
@@ -997,6 +1002,12 @@ class IntimCityService:
                         f"Этап: {stage}"
                     ) from exc
                 except PlaywrightError as exc:
+                    logger.warning(
+                        "IntimCity browser error stage=%r attempt=%d: %s",
+                        self._stage or "неизвестно",
+                        attempt + 1,
+                        _safe_error_text(exc),
+                    )
                     await self._close_browser_locked()
                     if attempt == 1:
                         raise IntimCityError(
@@ -1007,6 +1018,31 @@ class IntimCityService:
             raise IntimCityError("Не удалось завершить проверку.")
         finally:
             self._lock.release()
+
+    async def keep_warm(self) -> None:
+        """Keep the idle browser and session alive so a user check never starts cold."""
+        if self._lock.locked():
+            return
+        field = CONFIRMED_CHECK_SELECTORS[CheckType.PHONE]
+        async with self._lock:
+            try:
+                page = await self._ensure_browser_locked()
+                await asyncio.wait_for(page.evaluate("1"), timeout=5)
+                self._stage = "поддержание сессии"
+                await self._open_target_page_locked(page)
+                if await self._is_login_required(page):
+                    await self._perform_login_locked(page)
+                if await self._is_probiv_page_ready_locked(page, field):
+                    await self._save_storage_state_locked()
+                    return
+                logger.warning("Keep-warm: check form is not ready on %s.", page.url)
+            except ManualVerificationRequiredError:
+                logger.warning("Keep-warm: IntimCity requires manual verification (2FA).")
+            except Exception as exc:
+                logger.warning(
+                    "Keep-warm failed, restarting browser: %s", _safe_error_text(exc)
+                )
+                await self._close_browser_locked()
 
     async def probe_search(self) -> bool:
         """Confirm the search form itself answers. An open homepage is not enough."""
@@ -1156,9 +1192,6 @@ class IntimCityService:
                     "IntimCity запросил подтверждение входа (код из письма). "
                     "Нужно один раз пройти 2FA и сохранить сессию."
                 )
-            # Stale cookies often land on /user.php without form access.
-            if self._context is not None:
-                await self._context.clear_cookies()
             self._stage = "вход в личный кабинет"
             await self._perform_login_locked(page)
             if await self._has_manual_challenge(page):

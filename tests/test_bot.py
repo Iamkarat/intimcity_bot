@@ -23,8 +23,10 @@ from services.intimcity import (
     is_maintenance_page,
     normalize_contact_for_match,
     sanitize_site_comment,
+    _safe_error_text,
     select_unambiguous_record,
 )
+from playwright.async_api import Error as PlaywrightError
 from services.access_repository import AccessRepository
 from services.parser import (
     CheckReport,
@@ -1684,6 +1686,53 @@ class TestOutageRecovery(unittest.IsolatedAsyncioTestCase):
         service._page_is_maintenance = AsyncMock(return_value=True)
         self.assertFalse(await service.probe_search())
         service._is_probiv_page_ready_locked.assert_awaited_once()
+
+    def _keep_warm_service(self, page: MagicMock) -> IntimCityService:
+        service = IntimCityService.__new__(IntimCityService)
+        service._lock = asyncio.Lock()
+        service._stage = ""
+        service._ensure_browser_locked = AsyncMock(return_value=page)
+        service._open_target_page_locked = AsyncMock()
+        service._is_login_required = AsyncMock(return_value=False)
+        service._perform_login_locked = AsyncMock()
+        service._is_probiv_page_ready_locked = AsyncMock(return_value=True)
+        service._save_storage_state_locked = AsyncMock()
+        service._close_browser_locked = AsyncMock()
+        return service
+
+    async def test_keep_warm_refreshes_live_session(self) -> None:
+        page = MagicMock()
+        page.evaluate = AsyncMock(return_value=1)
+        service = self._keep_warm_service(page)
+
+        await service.keep_warm()
+
+        service._save_storage_state_locked.assert_awaited_once()
+        service._close_browser_locked.assert_not_awaited()
+
+    async def test_keep_warm_restarts_dead_browser(self) -> None:
+        page = MagicMock()
+        page.evaluate = AsyncMock(side_effect=PlaywrightError("Target page closed"))
+        service = self._keep_warm_service(page)
+
+        await service.keep_warm()
+
+        service._close_browser_locked.assert_awaited_once()
+        service._save_storage_state_locked.assert_not_awaited()
+
+    async def test_keep_warm_skips_while_check_runs(self) -> None:
+        page = MagicMock()
+        service = self._keep_warm_service(page)
+        await service._lock.acquire()
+
+        await service.keep_warm()
+
+        service._ensure_browser_locked.assert_not_awaited()
+
+    def test_safe_error_text_masks_phone(self) -> None:
+        text = _safe_error_text(PlaywrightError("fill 79991234567 failed\ncall log"))
+        self.assertNotIn("79991234567", text)
+        self.assertNotIn("call log", text)
 
     async def test_recovery_notifies_each_chat_once_and_stops(self) -> None:
         sent: list[tuple[int, str]] = []

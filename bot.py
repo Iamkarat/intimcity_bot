@@ -1281,6 +1281,9 @@ async def _execute_check(
             if isinstance(city_result, BaseException):
                 if isinstance(city_result, asyncio.CancelledError):
                     raise city_result
+                logger.warning(
+                    "IntimCity unavailable for check: %s", type(city_result).__name__
+                )
                 city_error = str(city_result)
                 report = None
                 before_ids = set()
@@ -1294,6 +1297,7 @@ async def _execute_check(
         IntimCityError,
     ) as exc:
         sources_ms = int((time.perf_counter() - sources_started) * 1000)
+        logger.warning("IntimCity unavailable for check: %s", type(exc).__name__)
         city_error = str(exc)
         report = None
         before_ids = set()
@@ -2776,7 +2780,7 @@ async def cb_confirm_save_status(
 
     # Success: the site already has the mark. Drop the prompts so they
     # do not stay in the dialog, and take the buttons off the card.
-    logger.info("Status saved for %s: %s", ctx.report.query, hide_source_name(status_note))
+    logger.info("Status saved: %s", hide_source_name(status_note))
     flow = await state.get_data()
     ctx.saved = True
     ctx.saving = False
@@ -2946,6 +2950,7 @@ async def run_bot(settings: Settings) -> None:
     warmup_task: asyncio.Task[None] | None = None
     crm_sync_task: asyncio.Task[None] | None = None
     waiting_task: asyncio.Task[None] | None = None
+    keep_warm_task: asyncio.Task[None] | None = None
 
     async def _warmup_intimcity() -> None:
         try:
@@ -2953,6 +2958,14 @@ async def run_bot(settings: Settings) -> None:
             logger.info("Browser session warmed up and ready.")
         except Exception:
             logger.warning("Background warmup did not complete; will connect on first check.")
+
+    async def _keep_warm_loop() -> None:
+        while True:
+            await asyncio.sleep(240)
+            try:
+                await intimcity.keep_warm()
+            except Exception:
+                logger.warning("Background keep-warm loop failed.")
 
     async def _crm_sync_loop() -> None:
         while True:
@@ -2971,9 +2984,10 @@ async def run_bot(settings: Settings) -> None:
             await asyncio.sleep(60)
 
     async def on_startup() -> None:
-        nonlocal warmup_task, crm_sync_task, waiting_task
+        nonlocal warmup_task, crm_sync_task, waiting_task, keep_warm_task
         gpt_analyzer.set_custom_emoji_ids(await load_custom_emoji_ids(bot))
         warmup_task = asyncio.create_task(_warmup_intimcity())
+        keep_warm_task = asyncio.create_task(_keep_warm_loop())
         crm_sync_task = asyncio.create_task(_crm_sync_loop())
         waiting_task = asyncio.create_task(_waiting_loop())
 
@@ -2984,6 +2998,8 @@ async def run_bot(settings: Settings) -> None:
             crm_sync_task.cancel()
         if waiting_task is not None and not waiting_task.done():
             waiting_task.cancel()
+        if keep_warm_task is not None and not keep_warm_task.done():
+            keep_warm_task.cancel()
         recovery.stop()
         await intimcity.close()
         await close_void_http()
