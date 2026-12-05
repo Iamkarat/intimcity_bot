@@ -1695,6 +1695,7 @@ class TestOutageRecovery(unittest.IsolatedAsyncioTestCase):
         service._open_target_page_locked = AsyncMock()
         service._is_login_required = AsyncMock(return_value=False)
         service._perform_login_locked = AsyncMock()
+        service._needs_access_code = AsyncMock(return_value=False)
         service._is_probiv_page_ready_locked = AsyncMock(return_value=True)
         service._save_storage_state_locked = AsyncMock()
         service._close_browser_locked = AsyncMock()
@@ -1728,6 +1729,53 @@ class TestOutageRecovery(unittest.IsolatedAsyncioTestCase):
         await service.keep_warm()
 
         service._ensure_browser_locked.assert_not_awaited()
+
+    def _access_code_service(self, code: str, body: str, still_locked: bool) -> tuple:
+        service = IntimCityService.__new__(IntimCityService)
+        service._settings = SimpleNamespace(
+            intimcity_access_code=code,
+            intimcity_url="https://rlc.intimcity.cards/blacklist/probiv",
+            request_timeout_ms=1000,
+        )
+        service._stage = ""
+        service._open_target_page_locked = AsyncMock()
+        service._needs_access_code = AsyncMock(return_value=still_locked)
+        service._save_storage_state_locked = AsyncMock()
+        page = MagicMock()
+        page.url = "https://rlc.intimcity.cards/blacklist/access"
+        page.goto = AsyncMock()
+        page.evaluate = AsyncMock(return_value=body)
+        field = MagicMock()
+        field.fill = AsyncMock()
+        page.locator.return_value.first.locator.return_value.first = field
+        page.get_by_role.return_value.first.click = AsyncMock()
+        navigation = MagicMock()
+        navigation.__aenter__ = AsyncMock()
+        navigation.__aexit__ = AsyncMock(return_value=False)
+        page.expect_navigation.return_value = navigation
+        return service, page, field
+
+    async def test_access_code_is_entered_and_session_saved(self) -> None:
+        service, page, field = self._access_code_service("12345", "Пробивка", False)
+
+        await service._enter_access_code_locked(page)
+
+        field.fill.assert_awaited_once_with("12345")
+        service._save_storage_state_locked.assert_awaited_once()
+
+    async def test_rejected_access_code_raises(self) -> None:
+        service, page, _ = self._access_code_service("1", "Не верный код", True)
+
+        with self.assertRaises(IntimCityError):
+            await service._enter_access_code_locked(page)
+        service._save_storage_state_locked.assert_not_awaited()
+
+    async def test_missing_access_code_raises_without_navigation(self) -> None:
+        service, page, _ = self._access_code_service("", "", True)
+
+        with self.assertRaises(IntimCityError):
+            await service._enter_access_code_locked(page)
+        page.goto.assert_not_awaited()
 
     def test_safe_error_text_masks_phone(self) -> None:
         text = _safe_error_text(PlaywrightError("fill 79991234567 failed\ncall log"))

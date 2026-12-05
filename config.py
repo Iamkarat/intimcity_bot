@@ -47,6 +47,7 @@ class Settings:
     verified_users_path: Path
     access_answer: str
     welcome_image_path: Path
+    intimcity_access_code: str = ""
     openai_api_key: str = ""
     openai_model: str = "gpt-5-mini"
     openai_reasoning_effort: str = "minimal"
@@ -132,6 +133,7 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         verified_users_path=session_dir / "verified_users.json",
         access_answer=os.getenv("ACCESS_ANSWER", "ананас").strip().lower() or "ананас",
         welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
+        intimcity_access_code=os.getenv("INTIMCITY_ACCESS_CODE", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip() or "gpt-5-mini",
         openai_reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "minimal").strip(),

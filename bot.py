@@ -930,7 +930,7 @@ def format_combined_report(
     history = html.escape(hide_source_name(intimcity_text))
     if not analysis_text:
         return history
-    return "\n\n".join((hide_source_name(analysis_text), history))
+    return "\n\n".join((history, hide_source_name(analysis_text)))
 
 
 _ASSEMBLY_FRAMES = (
@@ -942,7 +942,7 @@ _ASSEMBLY_FRAMES = (
 
 
 def _assembling_report(history: str, frame: str) -> str:
-    return f"{frame}\n\n{html.escape(hide_source_name(history))}"
+    return f"{html.escape(hide_source_name(history))}\n\n{frame}"
 
 
 async def _pulse_assembly(status_msg: Message, history: str, stop: asyncio.Event) -> None:
@@ -1447,12 +1447,23 @@ async def _execute_check(
     markup = result_keyboard(check_type.value, token=token, can_mark=True)
 
     if len(chunks) == 1:
-        await status_msg.edit_text(
-            chunks[0],
-            reply_markup=markup,
-            parse_mode=parse_mode,
-            link_preview_options=NO_LINK_PREVIEW,
-        )
+        try:
+            await status_msg.edit_text(
+                chunks[0],
+                reply_markup=markup,
+                parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+        except TelegramBadRequest as exc:
+            if "not found" not in str(exc).lower():
+                raise
+            sent = await message.answer(
+                chunks[0],
+                reply_markup=markup,
+                parse_mode=parse_mode,
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+            ctx.result_message_id = sent.message_id
     else:
         await status_msg.edit_text(
             chunks[0],

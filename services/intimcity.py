@@ -100,6 +100,14 @@ class ManualVerificationRequiredError(IntimCityError):
     """Site requested CAPTCHA, 2FA, or another manual confirmation."""
 
 
+class AccessCodeRequiredError(IntimCityError):
+    """The site periodically asks to re-enter the пробивка access code."""
+
+
+ACCESS_CODE_MARKER = "активируйте код"
+ACCESS_CODE_PATH = "/blacklist/access"
+
+
 MAINTENANCE_PHRASES = (
     "технические работы",
     "технических работ",
@@ -767,6 +775,90 @@ class IntimCityService:
             }"""
         )
 
+    @staticmethod
+    async def _needs_access_code(page: Page) -> bool:
+        if ACCESS_CODE_PATH in page.url:
+            return True
+        try:
+            return bool(
+                await page.evaluate(
+                    "(marker) => !!document.body && (document.body.innerText || '').includes(marker)",
+                    ACCESS_CODE_MARKER,
+                )
+            )
+        except PlaywrightError:
+            return False
+
+    async def _enter_access_code_locked(self, page: Page) -> None:
+        """Re-enter the пробивка access code on the main tab and keep the session."""
+        code = self._settings.intimcity_access_code
+        if not code:
+            logger.warning("IntimCity asks for the access code, INTIMCITY_ACCESS_CODE is not set.")
+            raise IntimCityError(
+                "Сайт запросил код доступа к пробивке, а код боту не задан."
+            )
+        self._stage = "ввод кода доступа"
+        await page.goto(
+            f"{self._origin_for(page)}{ACCESS_CODE_PATH}", wait_until="domcontentloaded"
+        )
+        submit = page.get_by_role("button", name="Ввести код").first
+        form = page.locator("form", has=submit).first
+        field = form.locator(
+            "input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=checkbox])"
+        ).first
+        await field.fill(code)
+        try:
+            async with page.expect_navigation(
+                wait_until="domcontentloaded",
+                timeout=self._settings.request_timeout_ms,
+            ):
+                await submit.click()
+        except PlaywrightTimeoutError:
+            pass
+        body = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        rejected = "Не верный код" in body
+        if not rejected:
+            await self._open_target_page_locked(page)
+            rejected = await self._needs_access_code(page)
+        if rejected:
+            logger.warning("IntimCity rejected the configured access code.")
+            raise IntimCityError("Сайт не принял код доступа к пробивке.")
+        await self._save_storage_state_locked()
+        logger.info("IntimCity access code accepted.")
+
+    async def _log_result_page_shape(self, result_page: Page) -> None:
+        """Describe a result page without history sections; digits are masked."""
+        try:
+            shape = await result_page.evaluate(
+                """() => {
+                    const body = document.body;
+                    const text = body ? (body.innerText || '') : '';
+                    return {
+                        title: document.title || '',
+                        text_len: text.length,
+                        children: body ? body.children.length : 0,
+                        ids: body ? Array.from(body.querySelectorAll('[id]')).slice(0, 25).map((e) => e.id) : [],
+                        head: text.replace(/\\s+/g, ' ').slice(0, 300),
+                    };
+                }"""
+            )
+        except PlaywrightError:
+            logger.warning("Result page shape unavailable.")
+            return
+        parsed = urlparse(result_page.url)
+        mask = lambda value: re.sub(r"\d{4,}", "#", str(value))
+        logger.warning(
+            "Result page has no history sections: url=%s%s title=%r text_len=%s "
+            "children=%s ids=%s head=%r",
+            parsed.netloc,
+            parsed.path,
+            mask(shape.get("title")),
+            shape.get("text_len"),
+            shape.get("children"),
+            mask(",".join(shape.get("ids") or [])),
+            mask(shape.get("head")),
+        )
+
     async def _wait_and_extract_searchn_payload(self, result_page: Page) -> dict[str, Any]:
         """Wait for /blacklist/searchn content and extract structured stats & reviews DOM."""
         await result_page.wait_for_function(
@@ -776,6 +868,7 @@ class IntimCityService:
                 if (location.href === 'about:blank') return false;
                 if (document.getElementById('tblusersprobivka')) return true;
                 const text = (document.body.innerText || '');
+                if (text.includes('активируйте код')) return true;
                 if (text.includes('Поиск в списке проверявшихся') || text.includes('Поиск в списке геморов')) {
                     return true;
                 }
@@ -799,6 +892,8 @@ class IntimCityService:
             arg=list(RESULT_STOP_MARKERS),
             timeout=self._settings.request_timeout_ms,
         )
+        if await self._needs_access_code(result_page):
+            raise AccessCodeRequiredError("Сайт запросил код доступа к пробивке.")
         try:
             await result_page.wait_for_function(
                 """() => !!document.getElementById('tblusersprobivka')
@@ -807,7 +902,7 @@ class IntimCityService:
                 timeout=5000,
             )
         except PlaywrightTimeoutError:
-            pass
+            await self._log_result_page_shape(result_page)
 
         return await result_page.evaluate(
             """() => {
@@ -1044,12 +1139,16 @@ class IntimCityService:
                 await self._open_target_page_locked(page)
                 if await self._is_login_required(page):
                     await self._perform_login_locked(page)
+                if await self._needs_access_code(page):
+                    await self._enter_access_code_locked(page)
                 if await self._is_probiv_page_ready_locked(page, field):
                     await self._save_storage_state_locked()
                     return
                 logger.warning("Keep-warm: check form is not ready on %s.", page.url)
             except ManualVerificationRequiredError:
                 logger.warning("Keep-warm: IntimCity requires manual verification (2FA).")
+            except IntimCityError as exc:
+                logger.warning("Keep-warm: %s", exc)
             except Exception as exc:
                 logger.warning(
                     "Keep-warm failed, restarting browser: %s", _safe_error_text(exc)
@@ -1189,6 +1288,9 @@ class IntimCityService:
             self._stage = "вход в личный кабинет"
             await self._perform_login_locked(page)
 
+        if await self._needs_access_code(page):
+            await self._enter_access_code_locked(page)
+
         self._stage = "форма проверки"
         input_loc = page.locator(field.input_selector).first
         submit_loc = page.locator(field.submit_selector).first
@@ -1279,7 +1381,11 @@ class IntimCityService:
                 raise IntimCityError("Сайт вернул страницу технических работ.")
 
             self._stage = "ожидание данных результата"
-            payload = await self._wait_and_extract_searchn_payload(result_page)
+            try:
+                payload = await self._wait_and_extract_searchn_payload(result_page)
+            except AccessCodeRequiredError:
+                await self._enter_access_code_locked(page)
+                raise IntimCityAuthError("Код доступа введён, повторяю проверку.")
             stats, reviews = parse_check_result(payload)
         finally:
             try:
