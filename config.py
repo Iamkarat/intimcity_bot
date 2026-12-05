@@ -48,7 +48,7 @@ class Settings:
     access_answer: str
     welcome_image_path: Path
     openai_api_key: str = ""
-    openai_model: str = "gpt-5-mini"
+    openai_model: str = "gpt-4.1"
     required_channel_id: int = -1004454074483
     required_channel_url: str = "https://t.me/+sKrL8ukXGHViMjQy"
     admin_contact_url: str = "https://t.me/Video_lifeee"
@@ -132,7 +132,7 @@ def load_settings(env_path: Path = ENV_PATH) -> Settings:
         access_answer=os.getenv("ACCESS_ANSWER", "ананас").strip().lower() or "ананас",
         welcome_image_path=DEFAULT_WELCOME_IMAGE_PATH,
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-        openai_model=os.getenv("OPENAI_MODEL", "gpt-5-mini").strip() or "gpt-5-mini",
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1").strip() or "gpt-4.1",
         required_channel_id=int(
             os.getenv("REQUIRED_CHANNEL_ID", "-1004454074483").strip()
             or "-1004454074483"
