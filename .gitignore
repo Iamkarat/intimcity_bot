@@ -24,6 +24,3 @@ venv/
 .vscode/
 .idea/
 *.log
-
-# Additional isolated test environments
-.venv*/

@@ -1212,11 +1212,11 @@ class GPTAnalyzer:
     def __init__(
         self,
         api_key: str,
-        model: str = "gpt-4.1",
+        model: str = "gpt-5-mini",
         requester: Any | None = None,
     ) -> None:
         self._api_key = api_key.strip()
-        self._model = model.strip() or "gpt-4.1"
+        self._model = model.strip() or "gpt-5-mini"
         self._requester = requester
         self._custom_emoji_ids: dict[str, str] = {}
         self._session: aiohttp.ClientSession | None = None

@@ -1422,7 +1422,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(IntimCityTimeoutError):
                 await svc.check_fast(CheckType.PHONE, "+79091573940")
             svc._run_check_once_locked.assert_awaited_once()
-            svc._close_browser_locked.assert_not_awaited()
+            svc._close_browser_locked.assert_awaited_once()
 
     async def test_check_fast_queue_wait_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
