@@ -47,15 +47,35 @@ FIELD_LABELS = {
 SECRET_FIELDS = {"token", "api_key", "apikey", "access_token"}
 
 
+_HTTP: aiohttp.ClientSession | None = None
+
+
+async def _http_session() -> aiohttp.ClientSession:
+    global _HTTP
+    if _HTTP is None or _HTTP.closed:
+        _HTTP = aiohttp.ClientSession()
+    return _HTTP
+
+
+async def close_http() -> None:
+    global _HTTP
+    if _HTTP is not None and not _HTTP.closed:
+        await _HTTP.close()
+    _HTTP = None
+
+
 async def _request_phone(token: str, phone: str) -> Response:
-    timeout = aiohttp.ClientTimeout(total=65)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(API_URL, json={"token": token, "phone": phone}) as response:
-            try:
-                payload = await response.json(content_type=None)
-            except (aiohttp.ContentTypeError, json.JSONDecodeError):
-                payload = {"error": "Сервис вернул некорректный ответ."}
-            return response.status, payload
+    session = await _http_session()
+    async with session.post(
+        API_URL,
+        json={"token": token, "phone": phone},
+        timeout=aiohttp.ClientTimeout(total=65),
+    ) as response:
+        try:
+            payload = await response.json(content_type=None)
+        except (aiohttp.ContentTypeError, json.JSONDecodeError):
+            payload = {"error": "Сервис вернул некорректный ответ."}
+        return response.status, payload
 
 
 def _iter_strings(value: Any) -> list[str]:
@@ -569,13 +589,13 @@ class VoidLookup:
         """True when the second source answers, without running a phone search."""
         if not self._token:
             return False
-        timeout = aiohttp.ClientTimeout(total=15)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(
-                    BALANCE_URL,
-                    json={"token": self._token},
-                ) as response:
-                    return response.status == 200
+            session = await _http_session()
+            async with session.post(
+                BALANCE_URL,
+                json={"token": self._token},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as response:
+                return response.status == 200
         except (asyncio.TimeoutError, aiohttp.ClientError):
             return False

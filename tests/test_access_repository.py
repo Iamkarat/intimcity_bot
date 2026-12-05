@@ -24,6 +24,12 @@ class TestAccessRepository(unittest.TestCase):
         self.repository.set_membership_verified(telegram_id)
         self.assertTrue(self.repository.set_contact(telegram_id, phone))
 
+    def test_finished_check_is_not_claimed_again(self) -> None:
+        self.assertTrue(self.repository.claim_check(1, "100:5"))
+        self.assertTrue(self.repository.claim_check(1, "100:5"))
+        self.repository.finish_check(1, "100:5")
+        self.assertFalse(self.repository.claim_check(1, "100:5"))
+
     def test_paid_key_is_one_time_and_grants_quota(self) -> None:
         self._prepare_user(1001, "+79990000001")
         self._prepare_user(1002, "+79990000002")

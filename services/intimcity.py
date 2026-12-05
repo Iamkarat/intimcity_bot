@@ -165,6 +165,8 @@ MANUAL_CHALLENGE_SELECTORS = (
     'input[name*="captcha" i]',
     'input[name*="2fa" i]',
     'input[name*="otp" i]',
+    'input[name*="code" i]',
+    'input[placeholder*="код" i]',
     "#cf-challenge-running",
 )
 
@@ -419,13 +421,25 @@ class IntimCityService:
         url_lower = page.url.lower()
         if any(
             marker in url_lower
-            for marker in ("captcha", "challenge", "auth.intimcity.cards")
+            for marker in (
+                "captcha",
+                "challenge",
+                "auth.intimcity.cards",
+                "/2fa",
+                "2fa?",
+                "2fa=",
+            )
         ):
             return True
         try:
             return bool(
                 await page.evaluate(
                     """(selectors) => {
+                        if (document.getElementById('2fa_code')) return true;
+                        const text = ((document.body && document.body.innerText) || '').toLowerCase();
+                        if (text.includes('подтверждение входа') && text.includes('код подтверждения')) {
+                            return true;
+                        }
                         for (const sel of selectors) {
                             const el = document.querySelector(sel);
                             if (el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)) {
@@ -578,20 +592,29 @@ class IntimCityService:
 
         if await self._has_manual_challenge(page):
             raise ManualVerificationRequiredError(
-                "После отправки формы входа сайт запросил CAPTCHA или 2FA. "
-                "Пройдите подтверждение вручную."
+                "После входа IntimCity запросил код из письма (2FA). "
+                "Пройдите подтверждение один раз и сохраните сессию."
             )
 
         await self._open_target_page_locked(page)
 
         if await self._has_manual_challenge(page):
             raise ManualVerificationRequiredError(
-                "Для доступа к странице проверки требуется ручное подтверждение (CAPTCHA/2FA)."
+                "IntimCity запросил код из письма (2FA) для доступа к проверкам."
             )
 
         if await self._is_login_required(page):
             raise IntimCityAuthError(
                 "Не удалось авторизоваться. Проверьте логин и пароль сервиса."
+            )
+
+        # Guard: guest /user.php without the check form is not a usable session.
+        if "user.php" in page.url.lower() and not await page.locator(
+            "form#phone_form"
+        ).first.is_visible(timeout=1500):
+            raise ManualVerificationRequiredError(
+                "Сессия IntimCity не даёт доступ к форме проверки. "
+                "Нужен повторный вход с кодом из письма (2FA)."
             )
 
         await self._save_storage_state_locked()
@@ -1128,8 +1151,21 @@ class IntimCityService:
                 "Check form is not visible on %s; signing in again.",
                 page.url,
             )
+            if await self._has_manual_challenge(page):
+                raise ManualVerificationRequiredError(
+                    "IntimCity запросил подтверждение входа (код из письма). "
+                    "Нужно один раз пройти 2FA и сохранить сессию."
+                )
+            # Stale cookies often land on /user.php without form access.
+            if self._context is not None:
+                await self._context.clear_cookies()
             self._stage = "вход в личный кабинет"
             await self._perform_login_locked(page)
+            if await self._has_manual_challenge(page):
+                raise ManualVerificationRequiredError(
+                    "IntimCity запросил подтверждение входа (код из письма). "
+                    "Нужно один раз пройти 2FA и сохранить сессию."
+                )
             self._stage = "форма проверки"
             input_loc = page.locator(field.input_selector).first
             submit_loc = page.locator(field.submit_selector).first

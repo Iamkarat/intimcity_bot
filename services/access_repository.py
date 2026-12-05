@@ -171,6 +171,14 @@ class AccessRepository:
             CREATE INDEX IF NOT EXISTS idx_waiting_open
             ON waiting_list(telegram_id, remind_at)
             WHERE resolved_at IS NULL;
+
+            CREATE TABLE IF NOT EXISTS check_claims (
+                telegram_id INTEGER NOT NULL,
+                dedupe_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (telegram_id, dedupe_key)
+            );
             """
         )
         key_columns = {
@@ -564,6 +572,41 @@ class AccessRepository:
         if account.quota_remaining is None:
             return True
         return account.quota_remaining > 0
+
+    def claim_check(self, telegram_id: int, dedupe_key: str) -> bool:
+        """False when this Telegram update already produced a check result."""
+        row = self._db.execute(
+            """
+            SELECT status FROM check_claims
+            WHERE telegram_id=? AND dedupe_key=?
+            """,
+            (telegram_id, dedupe_key),
+        ).fetchone()
+        if row is not None and row["status"] == "done":
+            return False
+        now = _iso()
+        self._db.execute(
+            """
+            INSERT INTO check_claims(telegram_id, dedupe_key, status, created_at)
+            VALUES (?, ?, 'started', ?)
+            ON CONFLICT(telegram_id, dedupe_key) DO UPDATE SET
+                status='started',
+                created_at=excluded.created_at
+            WHERE check_claims.status <> 'done'
+            """,
+            (telegram_id, dedupe_key, now),
+        )
+        return True
+
+    def finish_check(self, telegram_id: int, dedupe_key: str) -> None:
+        self._db.execute(
+            """
+            INSERT INTO check_claims(telegram_id, dedupe_key, status, created_at)
+            VALUES (?, ?, 'done', ?)
+            ON CONFLICT(telegram_id, dedupe_key) DO UPDATE SET status='done'
+            """,
+            (telegram_id, dedupe_key, _iso()),
+        )
 
     def consume_request(self, telegram_id: int) -> bool:
         account = self.billing_account(telegram_id)

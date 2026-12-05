@@ -1219,6 +1219,17 @@ class GPTAnalyzer:
         self._model = model.strip() or "gpt-5-mini"
         self._requester = requester
         self._custom_emoji_ids: dict[str, str] = {}
+        self._session: aiohttp.ClientSession | None = None
+
+    async def _session_for(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
 
     def set_custom_emoji_ids(self, custom_emoji_ids: dict[str, str]) -> None:
         self._custom_emoji_ids = dict(custom_emoji_ids)
@@ -1243,16 +1254,20 @@ class GPTAnalyzer:
                 "json_schema": RESPONSE_SCHEMA,
             },
         }
-        timeout = aiohttp.ClientTimeout(total=90)
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(API_URL, headers=headers, json=payload) as response:
-                body = await response.json(content_type=None)
-                if response.status >= 400:
-                    raise RuntimeError(f"OpenAI HTTP {response.status}")
+        session = await self._session_for()
+        async with session.post(
+            API_URL,
+            headers=headers,
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=90),
+        ) as response:
+            body = await response.json(content_type=None)
+            if response.status >= 400:
+                raise RuntimeError(f"OpenAI HTTP {response.status}")
         content = body["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         if not isinstance(parsed, dict):

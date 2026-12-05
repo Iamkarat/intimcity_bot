@@ -8,6 +8,7 @@ import logging
 import re
 import secrets
 import socket
+import time
 from collections import OrderedDict
 from pathlib import Path
 from dataclasses import dataclass
@@ -81,7 +82,7 @@ from services.parser import (
     format_check_report,
     split_telegram_messages,
 )
-from services.void_lookup import VoidLookup
+from services.void_lookup import VoidLookup, close_http as close_void_http
 from states import CheckStates, OnboardingStates
 
 logging.basicConfig(
@@ -883,6 +884,14 @@ def format_error_response(error_text: str) -> str:
     return f"⚠️ Ошибка проверки\n\n{hide_source_name(error_text)}"
 
 
+def _check_dedupe_key(message: Message) -> str | None:
+    message_id = getattr(message, "message_id", None)
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    if isinstance(message_id, int) and isinstance(chat_id, int):
+        return f"{chat_id}:{message_id}"
+    return None
+
+
 def format_combined_report(
     intimcity_text: str,
     analysis_text: str | None = None,
@@ -1172,6 +1181,15 @@ async def _execute_check(
     recovery: SourceRecoveryWatch | None = None,
     charge: bool = False,
 ) -> None:
+    started = time.perf_counter()
+    sources_ms = 0
+    gpt_ms = 0
+    dedupe_key = _check_dedupe_key(message)
+    user_id = message.from_user.id if message.from_user else 0
+    if dedupe_key and access_repository is not None and user_id:
+        if not access_repository.claim_check(user_id, dedupe_key):
+            logger.info("check skipped: update already finished")
+            return
     await state.clear()
     status_msg = await message.answer("⏳ Выполняю проверку, подождите...")
 
@@ -1180,6 +1198,7 @@ async def _execute_check(
     before_ids: set[str] = set()
     city_error: str | None = None
     try:
+        sources_started = time.perf_counter()
         if secondary_lookup is None:
             report, before_ids = await intimcity.check_fast(check_type, query)
         else:
@@ -1200,22 +1219,35 @@ async def _execute_check(
                 before_ids = set()
             else:
                 report, before_ids = city_result
+        sources_ms = int((time.perf_counter() - sources_started) * 1000)
     except (
         ManualVerificationRequiredError,
         IntimCityTimeoutError,
         IntimCityAuthError,
         IntimCityError,
     ) as exc:
+        sources_ms = int((time.perf_counter() - sources_started) * 1000)
         city_error = str(exc)
         report = None
         before_ids = set()
     except Exception:
+        sources_ms = int((time.perf_counter() - sources_started) * 1000)
         logger.exception("Unexpected error during check execution.")
         city_error = (
             "Произошла внутренняя ошибка при обращении к сервису. Попробуйте позже."
         )
         report = None
         before_ids = set()
+
+    def _close_check() -> None:
+        if dedupe_key and access_repository is not None and user_id:
+            access_repository.finish_check(user_id, dedupe_key)
+        logger.info(
+            "check stages ms total=%d sources=%d gpt=%d",
+            int((time.perf_counter() - started) * 1000),
+            sources_ms,
+            gpt_ms,
+        )
 
     usable_void = bool(
         lookup_text
@@ -1250,6 +1282,7 @@ async def _execute_check(
                 formatted,
                 reply_markup=result_keyboard(check_type.value, can_mark=False),
             )
+            _close_check()
             return
     elif report is None:
         formatted = format_error_response(
@@ -1262,12 +1295,27 @@ async def _execute_check(
     analysis_text = None
     show_verdict = not lite_plan
     if lookup_text is not None and report is not None and gpt_analyzer is not None:
+        preview = formatted
+        preview_mode = None
+        if city_failed and usable_void:
+            preview = format_combined_report(formatted, lookup_text)
+            preview_mode = "HTML"
+        try:
+            await status_msg.edit_text(
+                preview,
+                parse_mode=preview_mode,
+                link_preview_options=NO_LINK_PREVIEW,
+            )
+        except TelegramBadRequest:
+            logger.info("check preview was not delivered")
+        gpt_started = time.perf_counter()
         analysis_text = await gpt_analyzer.analyze(
             report,
             format_check_report(report, for_display=False),
             lookup_text,
             show_verdict=show_verdict,
         )
+        gpt_ms = int((time.perf_counter() - gpt_started) * 1000)
     if lookup_text is not None and report is not None:
         second_source = analysis_text
         if city_failed and not second_source and usable_void:
@@ -1293,12 +1341,14 @@ async def _execute_check(
         await status_msg.edit_text(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
+        _close_check()
         return
 
     if report is None:
         await status_msg.edit_text(
             formatted, reply_markup=result_keyboard(check_type.value, can_mark=False)
         )
+        _close_check()
         return
 
     if access_repository is not None and message.from_user:
@@ -1363,6 +1413,7 @@ async def _execute_check(
             intimcity, ctx, check_type, query, before_ids, access_repository
         )
     )
+    _close_check()
 
 
 @router.message(CommandStart())
@@ -2843,6 +2894,8 @@ async def run_bot(settings: Settings) -> None:
             waiting_task.cancel()
         recovery.stop()
         await intimcity.close()
+        await close_void_http()
+        await gpt_analyzer.close()
         access_repository.close()
 
     dp.startup.register(on_startup)
