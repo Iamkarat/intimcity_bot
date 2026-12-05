@@ -771,8 +771,10 @@ class IntimCityService:
         """Wait for /blacklist/searchn content and extract structured stats & reviews DOM."""
         await result_page.wait_for_function(
             """(stopMarkers) => {
+                // The site streams this page; reading it mid-load yields zero stats.
+                if (!document.body || document.readyState === 'loading') return false;
+                if (location.href === 'about:blank') return false;
                 if (document.getElementById('tblusersprobivka')) return true;
-                if (!document.body) return false;
                 const text = (document.body.innerText || '');
                 if (text.includes('Поиск в списке проверявшихся') || text.includes('Поиск в списке геморов')) {
                     return true;
@@ -797,6 +799,15 @@ class IntimCityService:
             arg=list(RESULT_STOP_MARKERS),
             timeout=self._settings.request_timeout_ms,
         )
+        try:
+            await result_page.wait_for_function(
+                """() => !!document.getElementById('tblusersprobivka')
+                    || (document.body.innerText || '').includes('Поиск в списке проверявшихся')
+                    || (document.body.innerText || '').includes('Поиск в списке геморов')""",
+                timeout=5000,
+            )
+        except PlaywrightTimeoutError:
+            pass
 
         return await result_page.evaluate(
             """() => {
