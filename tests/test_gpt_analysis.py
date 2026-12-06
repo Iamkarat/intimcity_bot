@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from services.custom_emoji import emoji_html, load_custom_emoji_ids
-from services.gpt_analysis import GPTAnalyzer, build_rating
+from services.gpt_analysis import GPTAnalyzer, build_rating, compact_void_text
 from services.parser import (
     CheckReport,
     CheckStats,
@@ -155,6 +155,41 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<b>Рейтинг ??%</b> (доступно в подписке PRO)", card)
         self.assertNotIn("Президент рекомендует", card)
         self.assertNotIn("Рекомендация президента", card)
+
+    def test_gpt_gets_void_text_without_unused_fields(self) -> None:
+        full = "\n".join([
+            "👤 <b>ФИО:</b> Иванов Иван Иванович",
+            "🔎 <b>Телефонные книги:</b>",
+            "Ваня Тверская",
+            "▸ <b>Интересовались:</b> 4",
+            "🗂 <b>Источник 1: Сбербанк</b>",
+            "• <b>Count:</b> 2",
+            "<b>Запись 1</b>",
+            "• <b>ФИО:</b> Иван Иванович И.",
+            "• <b>Телефон:</b> 79990000001",
+            "• <b>Адрес:</b> г Москва, ул Тверская, д 1",
+            "• <b>Address 2:</b> г Москва, ул Арбат, д 10",
+            "<b>Запись 2</b>",
+            "• <b>ФИО:</b> Иван Иванович И.",
+            "🗂 <b>Источник 2: Реестр</b>",
+            "<b>Запись 1</b>",
+            "• <b>ФИО:</b> Иван Иванович И.",
+            "• <b>Паспорт:</b> 0000000000",
+            "• <b>Inn:</b> 000000000001",
+            "• <b>Description:</b> клиент",
+            "• <b>Phonebook names:</b> Ваня",
+            "• <b>Ссылка:</b> https://example.com/id1",
+        ])
+
+        short = compact_void_text(full)
+
+        for kept in ("Сбербанк", "Реестр", "Паспорт", "Inn", "Description",
+                     "Phonebook names", "Ваня Тверская", "Интересовались: 4"):
+            self.assertIn(kept, short)
+        for dropped in ("79990000001", "Тверская, д 1", "Арбат", "example.com",
+                        "Count", "<b>"):
+            self.assertNotIn(dropped, short)
+        self.assertEqual(short.count("Иван Иванович И."), 2)
 
     def test_foreign_phone_gets_unknown_rating(self) -> None:
         report = self._report()

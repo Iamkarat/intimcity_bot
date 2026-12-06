@@ -530,6 +530,54 @@ def _has_bad_review(report: CheckReport, evidence: dict[str, Any]) -> bool:
     return bool(evidence.get("serious_gemor"))
 
 
+_GPT_FIELD_RE = re.compile(r"^(?:• |\s+)<b>([^<]+):</b>")
+_GPT_DROP_PARTS = (
+    "address", "adres", "адрес", "cadastral", "кадастр", "flat", "house", "floor",
+    "latitude", "longitude", "postcode", "zip", "unom", "price", "area", "kladr",
+    "fias", "okato", "oktmo", "vin", "plate", "brand", "model", "color", "vehicle",
+    "phone", "telefon", "телефон", "email", "mail", "link", "url", "photo",
+    "avatar", "updated", "registered", "created", "last login", "last order",
+    "orders", "spent", "tariff", "vid", "ip", "user agent", "device", "right",
+    "object", "telegram id", "max id", "login", "логин", "ссылка", "count",
+)
+
+
+def compact_void_text(void_text: str) -> str:
+    """Second-source text for GPT without fields the evidence never uses."""
+    kept: list[str] = []
+    skipping_value = False
+    for line in void_text.splitlines():
+        match = _GPT_FIELD_RE.match(line)
+        if match:
+            label = match.group(1).casefold()
+            words = set(re.findall(r"[a-zа-яё]+", label))
+            dropped = not ("book" in label or "книг" in label) and any(
+                part in words if len(part) <= 4 else part in label
+                for part in _GPT_DROP_PARTS
+            )
+            skipping_value = dropped and line.startswith("• ")
+            if dropped:
+                continue
+        elif skipping_value and line.startswith("  "):
+            continue
+        else:
+            skipping_value = False
+        kept.append(line)
+
+    blocks: list[str] = []
+    seen: set[str] = set()
+    for block in re.split(r"\n(?=<b>Запись \d+</b>|🗂 )", "\n".join(kept)):
+        body = re.sub(r"^<b>Запись \d+</b>\n?", "", block).strip()
+        if body.startswith("🗂 "):
+            seen.clear()
+            blocks.append("\n" + block.strip("\n"))
+        elif body not in seen:
+            seen.add(body)
+            blocks.append(block)
+    text = "\n".join(blocks).replace("<b>", "").replace("</b>", "")
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def _enrich_evidence(evidence: dict[str, Any], void_text: str) -> dict[str, Any]:
     enriched = dict(evidence)
     if not str(enriched.get("full_name") or "").strip():
@@ -1313,10 +1361,11 @@ class GPTAnalyzer:
             logger.warning("GPT analysis skipped: OPENAI_API_KEY is not configured.")
             return None
         try:
+            gpt_void_text = compact_void_text(void_text)
             if self._requester is not None:
-                evidence = await self._requester(report_text, void_text)
+                evidence = await self._requester(report_text, gpt_void_text)
             else:
-                evidence = await self._request(report_text, void_text)
+                evidence = await self._request(report_text, gpt_void_text)
             if not isinstance(evidence, dict):
                 raise ValueError("GPT evidence is not an object")
             return build_rating(
