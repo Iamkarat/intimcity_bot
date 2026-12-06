@@ -40,6 +40,11 @@ from services.parser import (
 from states import CheckStates
 
 
+async def _let_background_run() -> None:
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
 def _make_settings(welcome_image_path: Path) -> Settings:
     return Settings(
         bot_token="123456:TESTTOKEN",
@@ -1238,6 +1243,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             bot=self.bot,
             intimcity=self.intimcity,
         )
+        await _let_background_run()
 
         cb.answer.assert_awaited()
         self.intimcity.apply_status_and_comment.assert_awaited_once()
@@ -1315,6 +1321,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         await bot_module.cb_confirm_save_status(
             cb_save, self.state, self.bot, self.intimcity, self.active_checks
         )
+        await _let_background_run()
 
         self.intimcity.apply_status_and_comment.assert_awaited_once_with(
             check_type=CheckType.PHONE,
@@ -1334,7 +1341,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         cb_save.message.delete.assert_awaited()
         saved = cb_save.message.answer.await_args.args[0]
         self.assertIn("✅ Изменения сохранены.", saved)
-        self.assertIn("✅ Статус сохранён: 🟡 Не были", saved)
+        self.assertIn("✅ Статус сохранён: ⚪ Не были", saved)
         self.assertIn("Не приехал", saved)
         self.assertIsNone(self.active_checks.get(token))
         self.assertIsNone(await self.state.get_state())
@@ -1601,11 +1608,74 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 self.active_checks,
                 access_repository=repository,
             )
+            self.assertIn(
+                "✅ Изменения сохранены.",
+                callback.message.answer.await_args.args[0],
+            )
+            self.intimcity.apply_status_and_comment.assert_not_awaited()
+            await _let_background_run()
 
             self.assertEqual(repository.open_waiting_items(111111), [])
-            notice = callback.message.edit_text.await_args.args[0]
-            self.assertIn("снят с листа ожидания", notice)
-            self.assertIn("Лист ожидания пуст", notice)
+            notice = self.bot.send_message.await_args.args[1]
+            self.assertIn("уже не числится среди неотвеченных", notice)
+            repository.close()
+
+    async def test_failed_background_save_returns_the_buttons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
+            report = CheckReport(
+                check_type="phone",
+                query="+79991112233",
+                stats=CheckStats(total=1, not_visited=0, passed=0, unmarked=1),
+                reviews=[],
+                record_id="55501",
+            )
+            waiting_id = repository.add_waiting_item(
+                111111, 100, "карточка", bot_module.dump_report(report)
+            )
+            token = self.active_checks.put(
+                bot_module.ActiveCheckContext(
+                    user_id=111111,
+                    chat_id=100,
+                    result_message_id=777,
+                    report=report,
+                    waiting_id=waiting_id,
+                )
+            )
+            await self.state.set_state(CheckStates.confirming_status)
+            await self.state.update_data(
+                pending_token=token, pending_status="nebil", pending_comment=""
+            )
+            self.intimcity.apply_status_and_comment = AsyncMock(
+                side_effect=bot_module.IntimCityError("Сайт не ответил.")
+            )
+            callback = MagicMock()
+            callback.data = "st_act:save"
+            callback.from_user = SimpleNamespace(id=111111, username="model")
+            callback.answer = AsyncMock()
+            callback.message = MagicMock()
+            callback.message.answer = AsyncMock()
+
+            await bot_module.cb_confirm_save_status(
+                callback,
+                self.state,
+                self.bot,
+                self.intimcity,
+                self.active_checks,
+                access_repository=repository,
+            )
+            self.assertEqual(repository.open_waiting_items(111111), [])
+            await _let_background_run()
+
+            self.assertEqual(len(repository.open_waiting_items(111111)), 1)
+            warning = self.bot.send_message.await_args.args[1]
+            self.assertIn("не сохранился", warning)
+            self.assertIn("Сайт не ответил.", warning)
+            markup = self.bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            new_token = markup.inline_keyboard[0][0].callback_data.split(":")[2]
+            restored = self.active_checks.get(new_token)
+            self.assertIsNotNone(restored)
+            self.assertFalse(restored.saved)
             repository.close()
 
 

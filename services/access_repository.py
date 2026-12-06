@@ -734,6 +734,12 @@ class AccessRepository:
             (_iso(), item_id),
         )
 
+    def reopen_waiting_item(self, item_id: int) -> None:
+        self._db.execute(
+            "UPDATE waiting_list SET resolved_at=NULL WHERE id=?",
+            (item_id,),
+        )
+
     def _waiting_item(self, row: sqlite3.Row) -> WaitingItem:
         return WaitingItem(
             id=int(row["id"]),

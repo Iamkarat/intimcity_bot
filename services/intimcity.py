@@ -1629,8 +1629,6 @@ class IntimCityService:
                 "Операция остановлена."
             )
 
-        verify_url = row_href or searchn_url
-
         # Step 1: Save comment ('Пометка') via native IntimCity AJAX endpoint before status submit
         if clean_comment:
             await self._save_pometka_locked(page, record_id, clean_comment)
@@ -1728,32 +1726,10 @@ class IntimCityService:
                 "запись осталась в списке неотмеченных проверок."
             )
 
-        # Step 4: Read-only verification via signed searchn URL (nph=...) to refresh live stats
-        updated_report: CheckReport | None = None
-        if verify_url and "/blacklist/searchn" in verify_url and "nph=" in verify_url:
-            full_verify_url = urljoin(self._settings.intimcity_url, verify_url)
-            await page.goto(full_verify_url, wait_until="domcontentloaded")
-            await self._wait_for_meta_refresh(page)
-            if not await self._is_login_required(page) and not await self._has_manual_challenge(page):
-                try:
-                    payload = await self._wait_and_extract_searchn_payload(page)
-                    updated_stats, updated_reviews = parse_check_result(payload)
-                    updated_report = CheckReport(
-                        check_type=check_type.value,
-                        query=query_value,
-                        stats=updated_stats,
-                        reviews=updated_reviews,
-                        record_id=None,
-                        record_ambiguous=False,
-                        searchn_url=full_verify_url,
-                    )
-                except (StatsDiscrepancyError, PlaywrightError):
-                    logger.warning("Read-only post-save stats refresh skipped due to parse/load error.")
-
         note_parts = [f"✅ Статус сохранён: {status.label}"]
         if clean_comment:
             note_parts.append(f"💬 Комментарий: {clean_comment}")
-        return updated_report, "\n".join(note_parts)
+        return None, "\n".join(note_parts)
 
 
 async def _cli_main(args: argparse.Namespace) -> int:

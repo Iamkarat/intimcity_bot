@@ -2784,14 +2784,6 @@ async def cb_confirm_save_status(
     ctx.saving = True
     await callback.answer()
 
-    if callback.message:
-        try:
-            await callback.message.edit_text(
-                "⏳ Сохраняю статус..."
-            )
-        except TelegramBadRequest:
-            pass
-
     if (
         status == RecordStatus.PROHOD
         and callback.message is not None
@@ -2810,78 +2802,13 @@ async def cb_confirm_save_status(
             reply_markup=premium_amount_keyboard(token),
         )
 
-    try:
-        _updated_report, status_note = await intimcity.apply_status_and_comment(
-            check_type=check_type,
-            query_value=ctx.report.query,
-            record_id=ctx.report.record_id,
-            status=status,
-            comment=comment,
-            searchn_url=ctx.report.searchn_url,
-        )
-    except RecordNotInUnmarkedError:
-        ctx.saving = False
-        ctx.saved = True
-        await _clear_status_state(state)
-        if ctx.waiting_id is not None and access_repository is not None:
-            access_repository.resolve_waiting_item(ctx.waiting_id)
-        active_checks.remove(token)
-        remaining = (
-            access_repository.open_waiting_items(callback.from_user.id)
-            if access_repository is not None
-            else []
-        )
-        if remaining:
-            notice = (
-                "Эта проверка уже не числится среди неотвеченных, "
-                "поэтому статус сохранить нельзя. Контакт снят с листа ожидания.\n\n"
-                "Отметьте оставшиеся карточки выше. "
-                "После этого можно снова проверять."
-            )
-        else:
-            notice = (
-                "Эта проверка уже не числится среди неотвеченных, "
-                "поэтому статус сохранить нельзя. Контакт снят с листа ожидания.\n\n"
-                "Лист ожидания пуст. Можно снова проверять гостей."
-            )
-        if callback.message:
-            await callback.message.edit_text(notice)
-            if access_repository is not None:
-                await _sync_bottom_menu(
-                    callback.message,
-                    access_repository,
-                    callback.from_user.id,
-                )
-        return
-    except (
-        ManualVerificationRequiredError,
-        IntimCityTimeoutError,
-        IntimCityAuthError,
-        IntimCityError,
-    ) as exc:
-        ctx.saving = False
-        await _clear_status_state(state)
-        if callback.message:
-            await callback.message.edit_text(
-                f"⚠️ Не удалось сохранить статус:\n\n{hide_source_name(str(exc))}"
-            )
-        return
-    except Exception:
-        ctx.saving = False
-        await _clear_status_state(state)
-        logger.exception("Unexpected error while saving status.")
-        if callback.message:
-            await callback.message.edit_text(
-                "⚠️ Произошла внутренняя ошибка при сохранении статуса."
-            )
-        return
-
-    # Success: the site already has the mark. Drop the prompts so they
-    # do not stay in the dialog, and take the buttons off the card.
-    logger.info("Status saved: %s", hide_source_name(status_note))
+    # The site write takes several page loads, so the user is released at once
+    # and _save_status_on_site reports back only if the site refuses.
+    status_note = f"✅ Статус сохранён: {status.label}"
+    if comment:
+        status_note += f"\n💬 Комментарий: {comment}"
     flow = await state.get_data()
     ctx.saved = True
-    ctx.saving = False
     if ctx.waiting_id is not None and access_repository is not None:
         access_repository.resolve_waiting_item(ctx.waiting_id)
     active_checks.remove(token)
@@ -2932,6 +2859,88 @@ async def cb_confirm_save_status(
     notice_id = getattr(sent, "message_id", None)
     if isinstance(notice_id, int):
         _spawn(_drop_later(bot, ctx.chat_id, notice_id))
+    _spawn(
+        _save_status_on_site(
+            bot,
+            intimcity,
+            active_checks,
+            access_repository,
+            ctx,
+            status,
+            comment,
+        )
+    )
+
+
+async def _save_status_on_site(
+    bot: Bot,
+    intimcity: IntimCityService,
+    active_checks: ActiveCheckStore,
+    access_repository: AccessRepository | None,
+    ctx: ActiveCheckContext,
+    status: RecordStatus,
+    comment: str,
+) -> None:
+    check_type = CheckType(ctx.report.check_type)
+    try:
+        _updated_report, status_note = await intimcity.apply_status_and_comment(
+            check_type=check_type,
+            query_value=ctx.report.query,
+            record_id=ctx.report.record_id,
+            status=status,
+            comment=comment,
+            searchn_url=ctx.report.searchn_url,
+        )
+    except RecordNotInUnmarkedError:
+        ctx.saving = False
+        logger.info("Status not saved: the check is no longer unmarked.")
+        with contextlib.suppress(Exception):
+            await bot.send_message(
+                ctx.chat_id,
+                f"Проверка {ctx.report.query} уже не числится среди неотвеченных, "
+                "поэтому статус на сайте не сохранён.",
+            )
+        return
+    except (
+        ManualVerificationRequiredError,
+        IntimCityTimeoutError,
+        IntimCityAuthError,
+        IntimCityError,
+    ) as exc:
+        reason = hide_source_name(str(exc))
+        logger.warning("Status save failed: %s", type(exc).__name__)
+    except Exception:
+        reason = "Произошла внутренняя ошибка при сохранении статуса."
+        logger.exception("Unexpected error while saving status.")
+    else:
+        ctx.saving = False
+        logger.info("Status saved: %s", hide_source_name(status_note))
+        return
+
+    ctx.saved = False
+    ctx.saving = False
+    token = active_checks.put(ctx)
+    remaining = 0
+    if ctx.waiting_id is not None and access_repository is not None:
+        access_repository.reopen_waiting_item(ctx.waiting_id)
+        remaining = len(access_repository.open_waiting_items(ctx.user_id))
+    with contextlib.suppress(Exception):
+        await _await_if_needed(
+            bot.edit_message_reply_markup(
+                chat_id=ctx.chat_id,
+                message_id=ctx.result_message_id,
+                reply_markup=result_keyboard(check_type.value, token=token, can_mark=True),
+            )
+        )
+    with contextlib.suppress(Exception):
+        await bot.send_message(
+            ctx.chat_id,
+            f"⚠️ Статус для {ctx.report.query} не сохранился:\n\n{reason}\n\n"
+            "Отметьте гостя ещё раз кнопками под отчётом.",
+            reply_markup=(
+                bottom_menu_keyboard(remaining) if access_repository is not None else None
+            ),
+        )
 
 
 @router.callback_query(F.data.startswith("prem:"))
