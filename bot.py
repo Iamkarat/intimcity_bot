@@ -596,15 +596,45 @@ def _remember_service(chat_id: int, message_id: Any) -> None:
         bucket.append(message_id)
 
 
+_MENU_REPOSITORY: list[AccessRepository] = []
+
+
+async def _restore_menu(bot: Bot, chat_id: int) -> None:
+    """Telegram hides the bottom menu when the message that carried it is deleted."""
+    count = (
+        _open_waiting_count(_MENU_REPOSITORY[0], chat_id) if _MENU_REPOSITORY else 0
+    )
+    previous = _MENU_CARRIER.get(chat_id)
+    for carrier in ("\u2060", "·"):
+        try:
+            sent = await bot.send_message(
+                chat_id, carrier, reply_markup=bottom_menu_keyboard(count)
+            )
+        except TelegramBadRequest:
+            continue
+        except Exception:
+            return
+        new_id = getattr(sent, "message_id", None)
+        if isinstance(new_id, int):
+            _MENU_CARRIER[chat_id] = new_id
+            if previous is not None and previous != new_id:
+                await _delete_chat_message(bot, chat_id, previous)
+        return
+
+
 async def _clear_service_messages(bot: Bot, chat_id: int) -> None:
     """Drop menu replies and other dialog lines. Report cards are not in this list."""
-    for message_id in _SERVICE_IDS.pop(chat_id, []):
+    message_ids = _SERVICE_IDS.pop(chat_id, [])
+    for message_id in message_ids:
         await _delete_chat_message(bot, chat_id, message_id)
+    if message_ids:
+        await _restore_menu(bot, chat_id)
 
 
 async def _drop_later(bot: Bot, chat_id: int, message_id: int, delay: float = 6) -> None:
     await asyncio.sleep(delay)
     await _delete_chat_message(bot, chat_id, message_id)
+    await _restore_menu(bot, chat_id)
 
 
 async def _publish_bottom_menu(target: Message, waiting_count: int) -> None:
@@ -662,6 +692,8 @@ async def _delete_waiting_block(bot: Bot, chat_id: int) -> None:
         message_ids.append(block_id)
     for message_id in message_ids:
         await _delete_chat_message(bot, chat_id, message_id)
+    if block_id is not None:
+        await _restore_menu(bot, chat_id)
 
 
 async def _sync_bottom_menu(
@@ -3014,6 +3046,7 @@ async def run_bot(settings: Settings) -> None:
     dp = Dispatcher(storage=MemoryStorage())
 
     access_repository = AccessRepository(settings.access_db_path)
+    _MENU_REPOSITORY[:] = [access_repository]
     access_repository.queue_sheet_refresh()
     imported = access_repository.import_legacy(settings.verified_users_path)
     if imported:

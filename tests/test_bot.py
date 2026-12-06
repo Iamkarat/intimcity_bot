@@ -538,6 +538,19 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
         self.bot.edit_message_reply_markup = AsyncMock()
         self.bot.send_message = AsyncMock()
 
+    async def test_menu_comes_back_after_its_message_is_deleted(self) -> None:
+        self.bot.delete_message = AsyncMock()
+        self.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=902))
+        bot_module._MENU_CARRIER[100] = 901
+
+        await bot_module._drop_later(self.bot, 100, 50, delay=0)
+
+        self.bot.delete_message.assert_any_await(100, 50)
+        menu = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(menu.keyboard[0][0].text, "Новый гость")
+        self.bot.delete_message.assert_any_await(100, 901)
+        self.assertEqual(bot_module._MENU_CARRIER.pop(100), 902)
+
     async def test_access_middleware_allows_admin_and_onboarding_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir) / "welcome.jpg")
