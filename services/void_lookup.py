@@ -14,6 +14,7 @@ import aiohttp
 SOURCE_NAME = "VOID API"
 API_URL = "https://api.void.ltd/v2/search/phone"
 BALANCE_URL = "https://api.void.ltd/v2/balance"
+TELEGRAM_URL = "https://api.void.ltd/v2/social/telegram"
 logger = logging.getLogger(__name__)
 
 Response = tuple[int, Any]
@@ -76,6 +77,41 @@ async def _request_phone(token: str, phone: str) -> Response:
         except (aiohttp.ContentTypeError, json.JSONDecodeError):
             payload = {"error": "Сервис вернул некорректный ответ."}
         return response.status, payload
+
+
+async def _request_telegram(token: str, username: str) -> Response:
+    session = await _http_session()
+    async with session.post(
+        TELEGRAM_URL,
+        json={"token": token, "username": username},
+        timeout=aiohttp.ClientTimeout(total=30),
+    ) as response:
+        try:
+            payload = await response.json(content_type=None)
+        except (aiohttp.ContentTypeError, json.JSONDecodeError):
+            payload = {}
+        return response.status, payload
+
+
+def _telegram_phone(payload: Any, username: str) -> str | None:
+    """Own phone of the Telegram account; contacts.contacts are other people."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    accounts = [item for item in data.get("accounts") or [] if isinstance(item, dict)]
+    wanted = username.casefold()
+    accounts.sort(key=lambda item: str(item.get("username") or "").casefold() != wanted)
+    for account in accounts:
+        contacts = account.get("contacts")
+        if not isinstance(contacts, dict):
+            continue
+        for value in _iter_strings(contacts.get("phones")):
+            digits = re.sub(r"\D", "", value)
+            if 10 <= len(digits) <= 15:
+                return digits
+    return None
 
 
 def _iter_strings(value: Any) -> list[str]:
@@ -539,9 +575,32 @@ def _format_data(
 
 
 class VoidLookup:
-    def __init__(self, token: str, requester: Requester | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        requester: Requester | None = None,
+        telegram_requester: Requester | None = None,
+    ) -> None:
         self._token = token.strip()
         self._requester = requester or _request_phone
+        self._telegram_requester = telegram_requester or _request_telegram
+
+    async def phone_by_username(self, username: str) -> str | None:
+        """Digits of the phone linked to a Telegram username, or None."""
+        if not self._token:
+            return None
+        try:
+            status, payload = await self._telegram_requester(self._token, username)
+        except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+            logger.warning("VOID API telegram lookup failed (%s).", type(exc).__name__)
+            return None
+        phone = _telegram_phone(payload, username) if status == 200 else None
+        logger.info(
+            "VOID API telegram lookup completed (status=%s, phone=%s).",
+            status,
+            "yes" if phone else "no",
+        )
+        return phone
 
     async def check(self, phone: str) -> str:
         if not self._token:

@@ -2088,7 +2088,7 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 message.answer.await_args.args[0],
-                "Введите номер телефона.",
+                "Введите номер телефона или юзернейм гостя.",
             )
             self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
             self.assertEqual(
@@ -2126,6 +2126,44 @@ class TestBottomMenu(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Тариф: действующий доступ", card)
             self.assertIn("Осталось запросов: 298 из 300", card)
             self.assertEqual(repository.get_user(222).quota_remaining, 298)
+
+            secondary = MagicMock()
+            secondary.phone_by_username = AsyncMock(return_value=None)
+            secondary.check = AsyncMock(return_value="🔎 Ничего не найдено")
+            message.text = "@purichhh"
+            await self.state.set_state(CheckStates.waiting_phone.state)
+            await bot_module.handle_phone_input(
+                message,
+                self.state,
+                intimcity,
+                active_checks,
+                settings,
+                repository,
+                MagicMock(sync_pending=AsyncMock()),
+                MagicMock(send_chat_action=AsyncMock()),
+                secondary,
+            )
+            secondary.phone_by_username.assert_awaited_with("purichhh")
+            self.assertIn("Номер по этому юзернейму не найден", message.answer.await_args.args[0])
+            self.assertEqual(await self.state.get_state(), CheckStates.waiting_phone.state)
+            self.assertEqual(repository.get_user(222).quota_remaining, 298)
+
+            secondary.phone_by_username = AsyncMock(return_value="79990001133")
+            message.text = "https://t.me/purichhh"
+            await bot_module.handle_phone_input(
+                message,
+                self.state,
+                intimcity,
+                active_checks,
+                settings,
+                repository,
+                MagicMock(sync_pending=AsyncMock()),
+                MagicMock(send_chat_action=AsyncMock()),
+                secondary,
+            )
+            self.assertEqual(intimcity.check_fast.await_args.args[1], "+79990001133")
+            secondary.check.assert_awaited_with("+79990001133")
+            self.assertEqual(repository.get_user(222).quota_remaining, 297)
             repository.close()
 
     def test_two_ids_show_their_own_tariffs(self) -> None:

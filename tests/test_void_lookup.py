@@ -31,6 +31,41 @@ class TestVoidLookup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("📊 <b>Найдено:</b> 1 записей из 1 источников", result)
         requester.assert_awaited_once_with("secret-token", "79991234567")
 
+    async def test_username_lookup_returns_own_phone_only(self) -> None:
+        telegram = AsyncMock(
+            return_value=(
+                200,
+                {
+                    "ok": True,
+                    "data": {
+                        "type": "telegram",
+                        "found": 1,
+                        "accounts": [
+                            {
+                                "username": "Purichhh",
+                                "contacts": {
+                                    "phones": ["79990000001"],
+                                    "contacts": ["79990000002"],
+                                },
+                            }
+                        ],
+                    },
+                },
+            )
+        )
+        lookup = VoidLookup("secret-token", telegram_requester=telegram)
+
+        self.assertEqual(await lookup.phone_by_username("purichhh"), "79990000001")
+        telegram.assert_awaited_once_with("secret-token", "purichhh")
+
+        telegram.return_value = (
+            200,
+            {"ok": True, "data": {"accounts": [{"contacts": {"contacts": ["79990000002"]}}]}},
+        )
+        self.assertIsNone(await lookup.phone_by_username("purichhh"))
+        telegram.return_value = (200, {"ok": False, "error": "Ничего не найдено"})
+        self.assertIsNone(await lookup.phone_by_username("purichhh"))
+
     async def test_missing_token_does_not_call_api(self) -> None:
         requester = AsyncMock()
         lookup = VoidLookup("", requester=requester)

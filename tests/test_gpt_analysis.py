@@ -156,6 +156,33 @@ class TestGPTRating(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Президент рекомендует", card)
         self.assertNotIn("Рекомендация президента", card)
 
+    def test_foreign_phone_gets_unknown_rating(self) -> None:
+        report = self._report()
+        foreign = CheckReport(
+            check_type="phone",
+            query="+380501234567",
+            stats=report.stats,
+            reviews=[],
+        )
+        card = build_rating(foreign, _evidence())
+
+        self.assertIn("Номер иностранный.", card)
+        self.assertIn("<b>Рейтинг ???</b>", card)
+        self.assertNotIn("Рейтинг 100%", card)
+        for russian in ("+79991234567", "8 903 257 09 08", "9032570908"):
+            self.assertNotIn(
+                "Номер иностранный",
+                build_rating(
+                    CheckReport(
+                        check_type="phone",
+                        query=russian,
+                        stats=report.stats,
+                        reviews=[],
+                    ),
+                    _evidence(),
+                ),
+            )
+
     def test_serious_gemor_reduces_rating_to_zero(self) -> None:
         report = self._report(serious_review=True)
         result = build_rating(

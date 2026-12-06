@@ -1052,6 +1052,14 @@ def _verdict(score: int) -> tuple[list[str], str]:
     )
 
 
+def is_foreign_phone(phone: str) -> bool:
+    """Russian numbers are +7 with codes 3xx/4xx/8xx/9xx; +76/+77 is Kazakhstan."""
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) == 11 and digits[0] in "78":
+        digits = digits[1:]
+    return not (len(digits) == 10 and digits[0] in "3489")
+
+
 def build_rating(
     report: CheckReport,
     evidence: dict[str, Any],
@@ -1176,6 +1184,16 @@ def build_rating(
                 "??? (доступно в подписке PRO)",
                 "",
                 "<b>Рейтинг ??%</b> (доступно в подписке PRO)",
+                who_is_this,
+            ]
+        )
+    elif report.check_type == "phone" and is_foreign_phone(report.query):
+        conclusion.extend(
+            [
+                "",
+                "Номер иностранный.",
+                "",
+                "<b>Рейтинг ???</b>",
                 who_is_this,
             ]
         )

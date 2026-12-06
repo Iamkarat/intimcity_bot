@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import aiohttp
+import contextlib
 import html
 import inspect
 import json
@@ -892,6 +893,17 @@ def validate_phone(raw: str) -> str | None:
     if len(digits) == 10 and not has_plus:
         return f"+7{digits}"
     return f"+{digits}" if has_plus else digits
+
+
+_USERNAME_RE = re.compile(
+    r"(?:@|(?:https?://)?(?:www\.)?t(?:elegram)?\.me/)?([A-Za-z][A-Za-z0-9_]{3,31})/?",
+    re.IGNORECASE,
+)
+
+
+def validate_username(raw: str) -> str | None:
+    match = _USERNAME_RE.fullmatch(raw.strip())
+    return match.group(1) if match else None
 
 
 def validate_telegram_id(raw: str) -> str | None:
@@ -2232,7 +2244,7 @@ async def handle_bottom_menu(
             await state.clear()
             await state.set_state(CheckStates.waiting_phone)
         sent = await message.answer(
-            "Введите номер телефона.",
+            "Введите номер телефона или юзернейм гостя.",
             reply_markup=menu,
         )
         if isinstance(chat_id, int):
@@ -2328,10 +2340,11 @@ async def handle_phone_input(
     recovery: SourceRecoveryWatch | None = None,
 ) -> None:
     phone = validate_phone(message.text or "")
-    if phone is None:
+    username = None if phone else validate_username(message.text or "")
+    if phone is None and username is None:
         await message.answer(
             "Некорректный формат номера телефона.\n"
-            "Введите номер в формате +79991234567:"
+            "Введите номер в формате +79991234567 или юзернейм гостя @username:"
         )
         return
     if message.from_user and await _stop_for_waiting_list(
@@ -2351,6 +2364,23 @@ async def handle_phone_input(
             message.from_user.id,
         )
         return
+    if username is not None:
+        with contextlib.suppress(Exception):
+            await bot.send_chat_action(message.chat.id, "typing")
+        found = (
+            await secondary_lookup.phone_by_username(username)
+            if secondary_lookup is not None
+            else None
+        )
+        if found and not (len(found) == 10 or (len(found) == 11 and found[0] in "78")):
+            found = f"+{found}"
+        phone = validate_phone(found) if found else None
+        if phone is None:
+            await message.answer(
+                "Номер по этому юзернейму не найден.\n"
+                "Введите номер телефона или другой юзернейм гостя:"
+            )
+            return
     _spawn(crm.sync_pending(access_repository))
     await _execute_check(
         message,
