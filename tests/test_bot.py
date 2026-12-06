@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
@@ -841,7 +841,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.state.get_state())
             repository.close()
 
-    async def test_agency_pays_before_the_site_and_model_opens_the_menu(self) -> None:
+    async def test_agency_sends_live_site_before_paying_and_model_opens_the_menu(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             settings = _make_settings(Path(tmpdir) / "welcome.jpg")
             repository = AccessRepository(Path(tmpdir) / "access.sqlite3")
@@ -851,17 +851,52 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             callback = MagicMock()
             callback.from_user = SimpleNamespace(id=777004)
             callback.answer = AsyncMock()
-            callback.bot = MagicMock()
-            callback.bot.edit_message_text = AsyncMock()
-            callback.bot.send_message = AsyncMock()
             callback.message = MagicMock()
             callback.message.answer = AsyncMock()
-            callback.message.answer_video = AsyncMock()
             await bot_module.cb_role_agency(
                 callback, self.state, settings, repository
             )
             self.assertEqual(repository.get_user(777004).role, "agency")
-            agency_video = callback.message.answer_video.await_args
+            self.assertIn("ссылку на сайт", callback.message.answer.await_args.args[0])
+            self.assertEqual(
+                await self.state.get_state(),
+                bot_module.OnboardingStates.waiting_agency_website.state,
+            )
+
+            site_message = MagicMock()
+            site_message.from_user = SimpleNamespace(id=777004, username="agency")
+            site_message.answer = AsyncMock()
+            site_message.text = "фывапр"
+            await bot_module.handle_agency_website(site_message, self.state, repository)
+            self.assertIn("не похоже на адрес", site_message.answer.await_args.args[0])
+
+            site_message.text = "dead-agency.ru"
+            with patch.object(bot_module, "website_is_live", AsyncMock(return_value=False)):
+                await bot_module.handle_agency_website(site_message, self.state, repository)
+            self.assertIn("не открывается", site_message.answer.await_args.args[0])
+            self.assertEqual(
+                await self.state.get_state(),
+                bot_module.OnboardingStates.waiting_agency_website.state,
+            )
+
+            site_message.text = "agency.ru"
+            with patch.object(bot_module, "website_is_live", AsyncMock(return_value=True)):
+                await bot_module.handle_agency_website(site_message, self.state, repository)
+            self.assertEqual(repository.get_user(777004).website, "https://agency.ru")
+
+            comment_message = MagicMock()
+            comment_message.from_user = SimpleNamespace(id=777004, username="agency")
+            comment_message.text = "Москва"
+            comment_message.bot = MagicMock()
+            comment_message.bot.edit_message_text = AsyncMock()
+            comment_message.bot.send_message = AsyncMock()
+            comment_message.answer_video = AsyncMock()
+            await bot_module.handle_agency_comment(
+                comment_message, self.state, settings, repository
+            )
+            self.assertEqual(repository.get_user(777004).comment, "Москва")
+            self.assertEqual(repository.get_user(777004).website, "https://agency.ru")
+            agency_video = comment_message.answer_video.await_args
             self.assertTrue(str(agency_video.args[0].path).endswith("assets/tariff.mp4"))
             agency_offer = agency_video.kwargs["caption"]
             self.assertEqual(agency_video.kwargs["parse_mode"], "HTML")
@@ -874,7 +909,7 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
                 [row[0].text for row in agency_buttons],
                 ["Промо", "Лайт", "Про 🔥", "Бизнес", "Ввести ключ"],
             )
-            agency_keys = callback.bot.edit_message_text.await_args.args[0]
+            agency_keys = comment_message.bot.edit_message_text.await_args.args[0]
             self.assertNotIn("/genkey", agency_keys)
             for label in ("Промо", "Лайт", "Про", "Бизнес"):
                 self.assertIn(f"{label}: <code>PSC-", agency_keys)
@@ -894,14 +929,16 @@ class TestBotAsyncFlows(unittest.IsolatedAsyncioTestCase):
             key_message.answer = AsyncMock()
             key_message.bot = MagicMock()
             key_message.bot.send_message = AsyncMock()
+            key_message.answer_photo = AsyncMock()
             await bot_module.handle_access_key(
                 key_message, self.state, repository, settings, crm=None
             )
-            self.assertIn("ссылку на сайт", key_message.answer.await_args.args[0])
-            self.assertEqual(
-                await self.state.get_state(),
-                bot_module.OnboardingStates.waiting_agency_website.state,
-            )
+            replies = [c.args[0] for c in key_message.answer.await_args_list if c.args]
+            self.assertTrue(any("Авторизация завершена" in r for r in replies))
+            self.assertIsNone(await self.state.get_state())
+            notice = key_message.bot.send_message.await_args_list[-1].args[1]
+            self.assertIn("Сайт: https://agency.ru", notice)
+            self.assertIn("Комментарий: Москва", notice)
 
             repository.touch_user(777005, "model")
             repository.set_contact(777005, "+79990001124")

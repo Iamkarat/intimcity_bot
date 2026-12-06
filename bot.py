@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import aiohttp
 import html
 import inspect
 import json
@@ -1670,11 +1671,17 @@ async def handle_access_key(
         return
     access = access_repository.get_user(message.from_user.id)
     role = access.role if access is not None else ""
-    if role == "agency":
-        await state.set_state(OnboardingStates.waiting_agency_website)
-        await message.answer(
-            f"{_activation_notice(result)}\n\n"
-            "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
+    if role == "agency" and settings is not None:
+        await message.answer(_activation_notice(result))
+        await _finish_onboarding(
+            message,
+            state,
+            settings,
+            access_repository,
+            crm,
+            role="agency",
+            website=access.website if access is not None else "",
+            comment=access.comment if access is not None else "",
         )
         return
     if role == "model" and settings is not None:
@@ -1716,30 +1723,39 @@ async def cb_role_agency(
     access_repository: AccessRepository,
 ) -> None:
     access_repository.set_role(callback.from_user.id, "agency")
-    await state.clear()
+    await state.set_state(OnboardingStates.waiting_agency_website)
     await callback.answer()
+    if callback.message:
+        await callback.message.answer(AGENCY_WEBSITE_PROMPT)
+
+
+async def _send_agency_tariffs(
+    message: Message,
+    settings: Settings,
+    access_repository: AccessRepository,
+    telegram_id: int,
+) -> None:
     await _publish_tariff_keys(
-        callback.bot,
+        message.bot,
         settings,
         access_repository,
-        callback.from_user.id,
+        telegram_id,
         _plans_for_role("agency"),
     )
-    if callback.message:
-        await callback.message.answer_video(
-            FSInputFile(TARIFF_VIDEO_PATH),
-            caption=tariff_offer_text("agency", callback.from_user.id),
-            reply_markup=tariff_keyboard(
-                "agency",
-                callback.from_user.id,
-                settings.admin_contact_url,
-            ),
-            parse_mode="HTML",
-            supports_streaming=True,
-            width=720,
-            height=1280,
-            duration=230,
-        )
+    await message.answer_video(
+        FSInputFile(TARIFF_VIDEO_PATH),
+        caption=tariff_offer_text("agency", telegram_id),
+        reply_markup=tariff_keyboard(
+            "agency",
+            telegram_id,
+            settings.admin_contact_url,
+        ),
+        parse_mode="HTML",
+        supports_streaming=True,
+        width=720,
+        height=1280,
+        duration=230,
+    )
 
 
 @router.message(OnboardingStates.waiting_model_video)
@@ -1891,16 +1907,58 @@ async def handle_model_comment(
     )
 
 
+AGENCY_WEBSITE_PROMPT = "Отправьте ссылку на сайт агентства, где размещены ваши контакты:"
+_WEBSITE_RE = re.compile(r"https?://[\w.-]+\.[a-zа-яё]{2,}(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE)
+# Protected sites answer bots with these codes, but they do exist.
+_WEBSITE_PROTECTED_STATUSES = {401, 403, 405, 429}
+
+
+def normalize_website(raw: str) -> str | None:
+    website = raw.strip()
+    if website and not re.match(r"https?://", website, re.IGNORECASE):
+        website = f"https://{website}"
+    if not _WEBSITE_RE.fullmatch(website):
+        return None
+    return website[:500]
+
+
+async def website_is_live(url: str) -> bool:
+    """True when the address resolves and answers like a real page."""
+    headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0"}
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            # Only reachability matters; agency sites often have broken certificates.
+            async with session.get(
+                url,
+                allow_redirects=True,
+                timeout=aiohttp.ClientTimeout(total=10),
+                ssl=False,
+            ) as response:
+                return response.status < 400 or response.status in _WEBSITE_PROTECTED_STATUSES
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return False
+
+
 @router.message(OnboardingStates.waiting_agency_website)
 async def handle_agency_website(
     message: Message,
     state: FSMContext,
+    access_repository: AccessRepository,
 ) -> None:
-    website = (message.text or "").strip()
-    if not re.fullmatch(r"https?://\S+", website):
-        await message.answer("Отправьте полную ссылку, начинающуюся с http:// или https://")
+    if not message.from_user:
         return
-    await state.update_data(agency_website=website[:500])
+    website = normalize_website(message.text or "")
+    if website is None:
+        await message.answer(
+            "Это не похоже на адрес сайта. Отправьте ссылку вида https://agency.ru"
+        )
+        return
+    if not await website_is_live(website):
+        await message.answer(
+            "Сайт по этой ссылке не открывается. Проверьте адрес и отправьте рабочую ссылку."
+        )
+        return
+    access_repository.set_profile(message.from_user.id, "agency", website=website)
     await state.set_state(OnboardingStates.waiting_agency_comment)
     await message.answer(
         "Добавьте комментарий об агентстве или отправьте «-», чтобы пропустить:"
@@ -1913,22 +1971,21 @@ async def handle_agency_comment(
     state: FSMContext,
     settings: Settings,
     access_repository: AccessRepository,
-    crm: GoogleSheetsCRM,
 ) -> None:
-    data = await state.get_data()
+    if not message.from_user:
+        return
     comment = (message.text or "").strip()
     if comment == "-":
         comment = ""
-    await _finish_onboarding(
-        message,
-        state,
-        settings,
-        access_repository,
-        crm,
-        role="agency",
-        website=str(data.get("agency_website") or ""),
+    access = access_repository.get_user(message.from_user.id)
+    access_repository.set_profile(
+        message.from_user.id,
+        "agency",
         comment=comment[:500],
+        website=access.website if access is not None else "",
     )
+    await state.clear()
+    await _send_agency_tariffs(message, settings, access_repository, message.from_user.id)
 
 
 @router.message(Command("genkey"))
